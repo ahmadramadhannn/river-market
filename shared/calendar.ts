@@ -1,0 +1,150 @@
+import type { SessionId } from './types';
+
+export interface SessionWindow {
+  id: SessionId;
+  label: string;
+  startMinute: number;
+  endMinute: number;
+}
+
+export const DAY_NAMES = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+] as const;
+
+export const SESSIONS: SessionWindow[] = [
+  { id: 'morning', label: 'Morning', startMinute: 6 * 60, endMinute: 9 * 60 },
+  { id: 'noon', label: 'Noon', startMinute: 11 * 60, endMinute: 14 * 60 },
+  { id: 'evening', label: 'Evening', startMinute: 16 * 60, endMinute: 19 * 60 },
+];
+
+export function getDayName(day: number): string {
+  const index = ((Math.max(1, Math.floor(day)) - 1) % 7 + 7) % 7;
+  return DAY_NAMES[index];
+}
+
+export function isSunday(day: number): boolean {
+  return getDayName(day) === 'Sunday';
+}
+
+export function getCurrentSession(minuteOfDay: number): SessionWindow | null {
+  for (const s of SESSIONS) {
+    if (minuteOfDay >= s.startMinute && minuteOfDay < s.endMinute) {
+      return s;
+    }
+  }
+  return null;
+}
+
+export function isShopOpen(day: number, minuteOfDay: number): boolean {
+  if (isSunday(day)) return false;
+  return getCurrentSession(minuteOfDay) !== null;
+}
+
+export function formatClock(minuteOfDay: number): string {
+  const clamped = ((Math.floor(minuteOfDay) % 1440) + 1440) % 1440;
+  const hh = Math.floor(clamped / 60);
+  const mm = clamped % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function advanceClock(
+  day: number,
+  minuteOfDay: number,
+  deltaMinutes: number
+): { day: number; minuteOfDay: number; daysCrossed: number } {
+  const safeDelta = Math.max(0, Math.floor(deltaMinutes));
+  const total = Math.floor(minuteOfDay) + safeDelta;
+  const daysCrossed = Math.floor(total / 1440);
+  return {
+    day: day + daysCrossed,
+    minuteOfDay: total % 1440,
+    daysCrossed,
+  };
+}
+
+export function getNextRestTarget(
+  day: number,
+  minuteOfDay: number,
+  mode: 'next_session' | 'next_day'
+): { day: number; minuteOfDay: number; daysCrossed: number } {
+  if (mode === 'next_day') {
+    return {
+      day: day + 1,
+      minuteOfDay: SESSIONS[0].startMinute,
+      daysCrossed: 1,
+    };
+  }
+
+  for (const s of SESSIONS) {
+    if (minuteOfDay < s.startMinute) {
+      return {
+        day,
+        minuteOfDay: s.startMinute,
+        daysCrossed: 0,
+      };
+    }
+  }
+
+  return {
+    day: day + 1,
+    minuteOfDay: SESSIONS[0].startMinute,
+    daysCrossed: 1,
+  };
+}
+
+export function getSunProgress(minuteOfDay: number): number {
+  // Maps 05:30 (330) -> 0.0, 12:30 (750) -> 0.5, 19:30 (1170) -> 1.0
+  const start = 330;
+  const end = 1170;
+  return Math.max(0, Math.min(1, (minuteOfDay - start) / (end - start)));
+}
+
+export const BOAT_DOCK_Z = 6.2;
+export const BOAT_VILLAGE_Z = 15.8;
+
+export interface VillageRouteWindow {
+  id: 'morning_kids' | 'afternoon_families';
+  label: string;
+  demandSummary: string;
+  startMinute: number;
+  endMinute: number;
+}
+
+export const VILLAGE_ROUTE_WINDOWS: VillageRouteWindow[] = [
+  {
+    id: 'morning_kids',
+    label: 'Morning Village Run',
+    demandSummary: 'Kids Breakfast',
+    startMinute: 6 * 60, // 06:00
+    endMinute: 9 * 60 + 30, // 09:30
+  },
+  {
+    id: 'afternoon_families',
+    label: 'Afternoon Village Run',
+    demandSummary: 'Family Dinner',
+    startMinute: 15 * 60, // 15:00
+    endMinute: 19 * 60, // 19:00
+  },
+];
+
+export function getCurrentVillageRoute(day: number, minuteOfDay: number): VillageRouteWindow | null {
+  if (isSunday(day)) return null;
+  for (const w of VILLAGE_ROUTE_WINDOWS) {
+    if (minuteOfDay >= w.startMinute && minuteOfDay < w.endMinute) {
+      return w;
+    }
+  }
+  return null;
+}
+
+export function isMorningVillagePeriod(minuteOfDay: number): boolean {
+  const m = ((Math.floor(minuteOfDay) % 1440) + 1440) % 1440;
+  return m < 12 * 60;
+}
+

@@ -1,0 +1,183 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  BoatStop,
+  GameStateSnapshot,
+  GraphicsQuality,
+  PaymentMethod,
+  PlayerPose,
+  SaleRecord,
+  SupplierId,
+  UpgradeTrack,
+} from '../../shared/types';
+
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const STATE_QUERY_KEY = ['game-state'] as const;
+
+export function useGameState() {
+  return useQuery({
+    queryKey: STATE_QUERY_KEY,
+    queryFn: () => apiRequest<GameStateSnapshot>('/state'),
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+  });
+}
+
+export function useGameMutations() {
+  const qc = useQueryClient();
+  const setSnapshot = (snapshot: GameStateSnapshot) => {
+    qc.setQueryData(STATE_QUERY_KEY, snapshot);
+  };
+
+  const purchase = useMutation({
+    mutationFn: (payload: { supplierId: SupplierId; items: Array<{ productId: string; packs: number }> }) =>
+      apiRequest<GameStateSnapshot>('/purchase', { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: setSnapshot,
+  });
+
+  const travel = useMutation({
+    mutationFn: (supplierId: SupplierId) =>
+      apiRequest<{ snapshot: GameStateSnapshot; tripMinutes: number }>('/travel', {
+        method: 'POST',
+        body: JSON.stringify({ supplierId }),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const sail = useMutation({
+    mutationFn: (stop: BoatStop) =>
+      apiRequest<{ snapshot: GameStateSnapshot; tripMinutes: number; stop: BoatStop }>('/sail', {
+        method: 'POST',
+        body: JSON.stringify({ stop }),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const transfer = useMutation({
+    mutationFn: (payload: { direction: 'load' | 'unload'; productId: string; quantity: number }) =>
+      apiRequest<GameStateSnapshot>('/transfer', { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: setSnapshot,
+  });
+
+  const completeSale = useMutation({
+    mutationFn: (payload: {
+      items: Array<{ productId: string; quantity: number }>;
+      paymentMethod: PaymentMethod;
+      cashTendered?: number;
+    }) =>
+      apiRequest<{ snapshot: GameStateSnapshot; sale: SaleRecord }>('/sale', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const voidSale = useMutation({
+    mutationFn: (saleId: number) =>
+      apiRequest<GameStateSnapshot>(`/sale/${saleId}/void`, { method: 'POST' }),
+    onSuccess: setSnapshot,
+  });
+
+  const writeOff = useMutation({
+    mutationFn: (payload: { batchId: number; quantity: number; reason: string }) =>
+      apiRequest<GameStateSnapshot>('/writeoff', { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: setSnapshot,
+  });
+
+  const rest = useMutation({
+    mutationFn: (mode: 'next_session' | 'next_day') =>
+      apiRequest<{ snapshot: GameStateSnapshot; spoiledUnits: number }>('/rest', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const updateSettings = useMutation({
+    mutationFn: (payload: { graphicsQuality: GraphicsQuality }) =>
+      apiRequest<GameStateSnapshot>('/settings', { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: setSnapshot,
+  });
+
+  const resolveCustomer = useMutation({
+    mutationFn: (payload: { served: boolean; missingItems: number; timedOut: boolean; promoBonus?: boolean }) =>
+      apiRequest<{ snapshot: GameStateSnapshot; delta: number }>('/customers/resolve', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const purchaseUpgrade = useMutation({
+    mutationFn: (track: UpgradeTrack) =>
+      apiRequest<GameStateSnapshot>('/upgrade', {
+        method: 'POST',
+        body: JSON.stringify({ track }),
+      }),
+    onSuccess: setSnapshot,
+  });
+
+  const updatePricing = useMutation({
+    mutationFn: (payload: {
+      productId?: string;
+      customPrice?: number;
+      promoDiscountPct?: number;
+      resetAll?: boolean;
+    }) =>
+      apiRequest<GameStateSnapshot>('/pricing', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: setSnapshot,
+  });
+
+  const newGame = useMutation({
+    mutationFn: () => apiRequest<GameStateSnapshot>('/new-game', { method: 'POST' }),
+    onSuccess: setSnapshot,
+  });
+
+  return {
+    purchase,
+    travel,
+    sail,
+    transfer,
+    completeSale,
+    voidSale,
+    writeOff,
+    rest,
+    updateSettings,
+    resolveCustomer,
+    purchaseUpgrade,
+    updatePricing,
+    newGame,
+    setSnapshot,
+  };
+}
+
+export async function savePoseKeepalive(payload: {
+  pose?: PlayerPose;
+  advanceMinutes?: number;
+  day?: number;
+  minuteOfDay?: number;
+}): Promise<void> {
+  try {
+    await fetch('/api/save-pose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch {
+    // Silent auto-save fallback; next tick retries
+  }
+}

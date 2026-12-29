@@ -1,0 +1,591 @@
+import { useMemo } from 'react';
+import {
+  Anchor,
+  ClipboardList,
+  Cloud,
+  CloudRain,
+  CloudSun,
+  Compass,
+  Eye,
+  Home,
+  Menu,
+  Package,
+  Store,
+  Sun,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  formatClock,
+  getCurrentSession,
+  getCurrentVillageRoute,
+  getDayName,
+  isMorningVillagePeriod,
+  isSunday,
+} from '../../shared/calendar';
+import { PRODUCT_MAP } from '../../shared/catalog';
+import type { InteractionZone } from '../../shared/collision';
+import {
+  computeUsedSlots,
+  formatRupiah,
+  getEffectiveUnitPrice,
+  getProductStockCounts,
+} from '../../shared/rules';
+import type { BoatStop, GameStateSnapshot, ProjectedCustomerOrder } from '../../shared/types';
+import type { WeatherState } from '../../shared/weather';
+import type { EngineStats } from '../game/RiverMarketEngine';
+
+interface HudOverlayProps {
+  state: GameStateSnapshot;
+  nearestZone: InteractionZone | null;
+  waitingCustomerCount: number;
+  orderPreviews: ProjectedCustomerOrder[];
+  viewMode: 'first' | 'third';
+  weather: WeatherState;
+  muted: boolean;
+  showF3: boolean;
+  showFpsCounter: boolean;
+  stats: EngineStats;
+  sailing?: boolean;
+  onOpenPanel: (panel: 'pos' | 'warehouse' | 'travel' | 'house' | 'pause') => void;
+  onSailStop: (stop: BoatStop) => void;
+  onInteract: () => void;
+  onToggleView: () => void;
+  onToggleMute: () => void;
+  onToggleF3: () => void;
+  onTouchMove: (x: number, z: number) => void;
+  notice: string | null;
+}
+
+export function HudOverlay({
+  state,
+  nearestZone,
+  waitingCustomerCount,
+  orderPreviews,
+  viewMode,
+  weather,
+  muted,
+  showF3,
+  showFpsCounter,
+  stats,
+  sailing = false,
+  onOpenPanel,
+  onSailStop,
+  onInteract,
+  onToggleView,
+  onToggleMute,
+  onToggleF3,
+  onTouchMove,
+  notice,
+}: HudOverlayProps) {
+  const session = getCurrentSession(state.minuteOfDay);
+  const villageRoute = getCurrentVillageRoute(state.day, state.minuteOfDay);
+  const morningPeriod = isMorningVillagePeriod(state.minuteOfDay);
+  const sunday = isSunday(state.day);
+  const cargoUsed = computeUsedSlots(state.batches, 'boat', false);
+  const coolerUsed = computeUsedSlots(state.batches, 'boat', true);
+  const lowCount = state.lowStockProductIds.length;
+  const nextStop: BoatStop = state.boatStop === 'dock' ? 'village' : 'dock';
+  const stockCounts = useMemo(() => getProductStockCounts(state.batches), [state.batches]);
+  const visiblePreviews = useMemo(() => {
+    const sorted = [...orderPreviews].sort((a, b) => {
+      if (a.focused !== b.focused) return a.focused ? -1 : 1;
+      return a.distance - b.distance;
+    });
+    const placed: ProjectedCustomerOrder[] = [];
+    for (const candidate of sorted) {
+      const overlaps = placed.some(
+        (p) => Math.abs(p.screenX - candidate.screenX) < 0.18 && Math.abs(p.screenY - candidate.screenY) < 0.14
+      );
+      if (!overlaps) placed.push(candidate);
+    }
+    return placed;
+  }, [orderPreviews]);
+
+  return (
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-5">
+      {/* Live 3D Quick-View Customer Order Previews */}
+      {visiblePreviews.map((preview) => {
+        const cust = preview.customer;
+        const estTotal = cust.items.reduce((sum, item) => {
+          const p = PRODUCT_MAP[item.productId];
+          if (!p) return sum;
+          return sum + getEffectiveUnitPrice(p, state.pricing).effectivePrice * item.quantity;
+        }, 0);
+        const patiencePct = Math.max(0, Math.min(100, Math.round(cust.patience * 100)));
+        const hasPromoItem = cust.items.some(
+          (item) => (state.pricing[item.productId]?.promoDiscountPct ?? 0) > 0
+        );
+
+        return (
+          <div
+            key={cust.id}
+            data-testid="order-preview-card"
+            data-focused={preview.focused ? 'true' : 'false'}
+            className={`fixed pointer-events-none rounded-xl px-3 py-2 text-teak-950 transition-opacity ${
+              preview.focused ? 'z-20 w-56' : 'z-10 w-44 opacity-90'
+            }`}
+            style={{
+              left: `${(preview.screenX * 100).toFixed(2)}%`,
+              top: `${(preview.screenY * 100).toFixed(2)}%`,
+              transform: 'translate(-50%, -100%)',
+              background: preview.focused ? 'rgba(250, 247, 242, 0.96)' : 'rgba(250, 247, 242, 0.88)',
+              border: preview.focused
+                ? '1.5px solid rgba(27, 92, 88, 0.65)'
+                : '1px solid rgba(89, 67, 49, 0.18)',
+              boxShadow: '0 8px 22px rgba(27, 20, 14, 0.18)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-bold leading-tight">
+              <span className="truncate">{cust.name}</span>
+              <span
+                className={`tabular-nums text-[11px] font-semibold ${
+                  patiencePct > 45 ? 'text-river-700' : 'text-spice-600'
+                }`}
+              >
+                {patiencePct}%
+              </span>
+            </div>
+
+            {cust.orderTag && (
+              <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-market-600 mt-0.5">
+                <span className="truncate">{cust.orderTag}</span>
+                {hasPromoItem && <span className="text-river-700 shrink-0">Promo</span>}
+              </div>
+            )}
+
+            {preview.focused ? (
+              <div className="mt-1.5 space-y-1 text-[11px] tabular-nums">
+                {cust.items.map((item) => {
+                  const prod = PRODUCT_MAP[item.productId];
+                  const inBoat = stockCounts[item.productId]?.boat ?? 0;
+                  const ready = inBoat >= item.quantity;
+                  return (
+                    <div key={item.productId} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-teak-900">
+                        {item.quantity}x {prod?.name ?? item.productId}
+                      </span>
+                      <span className={ready ? 'text-river-700 font-semibold shrink-0' : 'text-spice-600 font-semibold shrink-0'}>
+                        {ready ? '✓ Ready' : `Need ${item.quantity - inBoat}`}
+                      </span>
+                    </div>
+                  );
+                })}
+                <div className="flex items-center justify-between pt-1 mt-1 border-t border-rattan-200 font-semibold text-xs">
+                  <span className="text-teak-700">Est. Total</span>
+                  <span>{formatRupiah(estTotal)}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1 text-[11px] text-teak-800 truncate tabular-nums">
+                {cust.items.map((i) => `${i.quantity}x ${PRODUCT_MAP[i.productId]?.name ?? i.productId}`).join(', ')}
+              </div>
+            )}
+
+            <div className="h-1 bg-rattan-200 rounded-full mt-1.5 overflow-hidden">
+              <div
+                className={patiencePct > 45 ? 'h-full bg-river-600' : 'h-full bg-spice-600'}
+                style={{ width: `${patiencePct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+
+      {/* Top perimeter corners */}
+      <div className="flex items-start justify-between gap-4">
+        {/* Top-left: Compact ledger readout + live FPS counter */}
+        <div className="flex flex-col items-start gap-2 pointer-events-none">
+          <div
+            className="rounded-xl px-4 py-2.5 pointer-events-auto"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+              boxShadow: '0 6px 20px rgba(27, 20, 14, 0.12)',
+            }}
+          >
+            <div className="flex items-baseline gap-2.5">
+              <span
+                className="text-xl font-bold text-teak-950 tabular-nums leading-none"
+                data-testid="hud-cash"
+              >
+                {formatRupiah(state.cash)}
+              </span>
+              <span className="text-xs font-medium text-teak-700 tabular-nums">
+                Rep {state.reputation}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-teak-800 mt-1 tabular-nums">
+              <span className="font-semibold">
+                {getDayName(state.day)} {formatClock(state.minuteOfDay)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className={state.shopOpen ? 'text-river-700 font-semibold' : 'text-market-600 font-medium'}>
+                {sunday ? 'Closed (Sunday)' : session ? `${session.label} Session` : 'Between Sessions'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Boat {cargoUsed}/{state.boatCargoCap}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Cooler {coolerUsed}/{state.boatCoolerCap}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className="inline-flex items-center gap-1 font-medium text-teak-800"
+                data-testid="hud-weather"
+              >
+                {weather.phase === 'shower' ? (
+                  <CloudRain className="w-3.5 h-3.5 text-river-700" />
+                ) : weather.phase === 'sunbreak' ? (
+                  <CloudSun className="w-3.5 h-3.5 text-market-600" />
+                ) : weather.phase === 'breezy' ? (
+                  <Cloud className="w-3.5 h-3.5 text-teak-600" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-market-600" />
+                )}
+                {weather.label}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className="font-semibold text-river-700"
+                data-testid="hud-mooring"
+              >
+                {state.boatStop === 'village'
+                  ? `Village Stop (${morningPeriod ? 'Kids Breakfast' : 'Family Dinner'})`
+                  : villageRoute
+                  ? `Home Dock (${villageRoute.demandSummary} Ready)`
+                  : 'Home Dock'}
+              </span>
+            </div>
+          </div>
+
+          {(showFpsCounter || showF3) && (
+            <div className="flex flex-col items-start gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-fps-counter"
+                title="Click or press F3 to toggle detailed performance stats"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleF3();
+                }}
+                className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-paper-50 tabular-nums transition-opacity hover:opacity-95 cursor-pointer"
+                style={{
+                  background: 'rgba(27, 20, 14, 0.82)',
+                  border: '1px solid rgba(250, 247, 242, 0.14)',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                <span
+                  className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{
+                    background:
+                      stats.fps >= 50
+                        ? '#4ade80'
+                        : stats.fps >= 30
+                        ? '#fbbf24'
+                        : '#f87171',
+                  }}
+                />
+                <span>{stats.fps} FPS</span>
+                {stats.frameTimeMs !== undefined && (
+                  <span className="text-rattan-200 font-normal">
+                    {stats.frameTimeMs.toFixed(1)} ms
+                  </span>
+                )}
+              </button>
+
+              {showF3 && (
+                <div
+                  data-testid="hud-f3-details"
+                  className="rounded-lg px-3 py-2 text-[11px] text-paper-50 tabular-nums space-y-0.5"
+                  style={{
+                    background: 'rgba(27, 20, 14, 0.85)',
+                    border: '1px solid rgba(250, 247, 242, 0.12)',
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  {stats.minFps !== undefined && (
+                    <div>
+                      FPS: {stats.fps} (low {stats.minFps}) ·{' '}
+                      {(stats.frameTimeMs ?? 0).toFixed(1)} ms
+                    </div>
+                  )}
+                  <div>Draw calls: {stats.drawCalls}</div>
+                  <div>Triangles: {stats.triangles}</div>
+                  {stats.lodHigh !== undefined && (
+                    <div>
+                      LOD: H{stats.lodHigh} M{stats.lodMed ?? 0} L{stats.lodLow ?? 0} · Shelves:{' '}
+                      {stats.shelfPropsVisible ? 'On' : 'Culled'}
+                    </div>
+                  )}
+                  {stats.bakedBatches !== undefined && (
+                    <div>
+                      Baked: {stats.bakedSourceMeshes ?? 0} → {stats.bakedBatches} batches + shadows
+                    </div>
+                  )}
+                  <div>View: {viewMode === 'first' ? '1st' : '3rd'} · F4 Colliders</div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Top-right: Quick workspace buttons (always clickable, tabIndex -1) */}
+        <div className="flex items-center gap-1.5 pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenPanel('pos');
+            }}
+            aria-label="Open Boat POS"
+            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Store className="w-4 h-4 text-river-700" />
+            <span>POS{waitingCustomerCount > 0 ? ` (${waitingCustomerCount})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenPanel('warehouse');
+            }}
+            aria-label="Open Warehouse"
+            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Package className="w-4 h-4 text-teak-700" />
+            <span>Stock{lowCount > 0 ? ` (${lowCount} low)` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={sailing}
+            data-testid="hud-sail-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSailStop(nextStop);
+            }}
+            aria-label={
+              state.boatStop === 'dock'
+                ? 'Sail minimarket to Village Stop'
+                : 'Sail minimarket back to Home Dock'
+            }
+            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 disabled:opacity-55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background:
+                state.boatStop === 'dock' && villageRoute
+                  ? 'rgba(230, 245, 244, 0.94)'
+                  : 'rgba(250, 247, 242, 0.9)',
+              border:
+                state.boatStop === 'dock' && villageRoute
+                  ? '1px solid rgba(27, 92, 88, 0.45)'
+                  : '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Anchor className="w-4 h-4 text-river-700" />
+            <span>
+              {sailing
+                ? 'Sailing...'
+                : state.boatStop === 'dock'
+                ? 'Village Stop'
+                : 'Home Dock'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenPanel('travel');
+            }}
+            aria-label="Travel to Suppliers"
+            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Compass className="w-4 h-4 text-market-600" />
+            <span className="hidden sm:inline">Suppliers</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenPanel('house');
+            }}
+            aria-label="House and Daily Report"
+            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Home className="w-4 h-4 text-teak-700" />
+            <span className="hidden sm:inline">Reports</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleView();
+            }}
+            aria-label={`Switch to ${viewMode === 'first' ? 'third' : 'first'} person view`}
+            title="Toggle First / Third Person (V)"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-teak-950 hover:bg-rattan-100 transition-colors cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleMute();
+            }}
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-teak-950 hover:bg-rattan-100 transition-colors cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenPanel('pause');
+            }}
+            aria-label="Open menu"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-teak-950 hover:bg-rattan-100 transition-colors cursor-pointer"
+            style={{
+              background: 'rgba(250, 247, 242, 0.9)',
+              border: '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Transient non-blocking feedback notice */}
+      {notice && (
+        <div className="self-center mt-2 rounded-lg px-4 py-2 text-xs font-semibold text-paper-50 bg-teak-900">
+          {notice}
+        </div>
+      )}
+
+      {/* Bottom: Context [E] interaction prompt + touch movement buttons */}
+      <div className="flex items-end justify-between gap-4">
+        {/* Touch-friendly D-pad visible on narrow/touch screens */}
+        <div className="grid grid-cols-3 gap-1 w-32 md:hidden pointer-events-auto">
+          <div />
+          <button
+            type="button"
+            aria-label="Move forward"
+            onPointerDown={() => onTouchMove(0, 1)}
+            onPointerUp={() => onTouchMove(0, 0)}
+            onPointerLeave={() => onTouchMove(0, 0)}
+            className="h-10 rounded-lg text-sm font-bold text-teak-950"
+            style={{ background: 'rgba(250, 247, 242, 0.86)' }}
+          >
+            ▲
+          </button>
+          <div />
+          <button
+            type="button"
+            aria-label="Move left"
+            onPointerDown={() => onTouchMove(-1, 0)}
+            onPointerUp={() => onTouchMove(0, 0)}
+            onPointerLeave={() => onTouchMove(0, 0)}
+            className="h-10 rounded-lg text-sm font-bold text-teak-950"
+            style={{ background: 'rgba(250, 247, 242, 0.86)' }}
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            aria-label="Move back"
+            onPointerDown={() => onTouchMove(0, -1)}
+            onPointerUp={() => onTouchMove(0, 0)}
+            onPointerLeave={() => onTouchMove(0, 0)}
+            className="h-10 rounded-lg text-sm font-bold text-teak-950"
+            style={{ background: 'rgba(250, 247, 242, 0.86)' }}
+          >
+            ▼
+          </button>
+          <button
+            type="button"
+            aria-label="Move right"
+            onPointerDown={() => onTouchMove(1, 0)}
+            onPointerUp={() => onTouchMove(0, 0)}
+            onPointerLeave={() => onTouchMove(0, 0)}
+            className="h-10 rounded-lg text-sm font-bold text-teak-950"
+            style={{ background: 'rgba(250, 247, 242, 0.86)' }}
+          >
+            ▶
+          </button>
+        </div>
+
+        {/* Center active [E] interaction prompt */}
+        <div className="flex-1 flex justify-center">
+          {nearestZone && (
+            <button
+              type="button"
+              onClick={onInteract}
+              className="pointer-events-auto flex items-center gap-2.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-paper-50 bg-teak-950 hover:bg-teak-800 transition-colors cursor-pointer"
+              style={{ boxShadow: '0 8px 24px rgba(27,20,14,0.28)' }}
+            >
+              <span
+                className="px-2 py-0.5 rounded bg-river-600 text-xs font-bold"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                E
+              </span>
+              <span>{nearestZone.label}</span>
+              <span className="text-xs font-normal text-rattan-200 hidden sm:inline">
+                · {nearestZone.hint}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Compact right-side quiet hint */}
+        <div className="hidden md:flex items-center gap-1.5 text-xs font-medium text-paper-50 hud-text-shadow">
+          <ClipboardList className="w-3.5 h-3.5" />
+          <span>{viewMode === 'first' ? 'First person' : 'Third person'} · Move mouse to look · V · F3 Stats · F4 Colliders</span>
+        </div>
+      </div>
+    </div>
+  );
+}

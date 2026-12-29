@@ -1,0 +1,1506 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getSunProgress, isShopOpen } from '../../shared/calendar';
+import {
+  findNearestInteraction,
+  moveWithCollisions,
+  pullCameraFromWalls,
+  type InteractionZone,
+} from '../../shared/collision';
+import { dampAngle, dampValue, normalizeAngle, smoothstep01 } from '../../shared/math';
+import {
+  computeLodTier,
+  distanceSq2,
+  getAnimIntervalForTier,
+  shouldShowPlanarShadow,
+  type LodTier,
+} from '../../shared/lod';
+import type {
+  ActiveCustomerData,
+  BoatStop,
+  GraphicsQuality,
+  PlaceId,
+  PlayerPose,
+  ProductPricing,
+  ProjectedCustomerOrder,
+  StockBatch,
+} from '../../shared/types';
+import { getUpgradeLevel } from '../../shared/upgrades';
+import {
+  getWeatherState,
+  isWeatherPhase,
+  type WeatherPhase,
+  type WeatherState,
+} from '../../shared/weather';
+import {
+  playBoatHornAndEngine,
+  playWaterSplash,
+  playWoodClick,
+  stopAmbience,
+  unlockAudio,
+  updateAmbience,
+} from './audio';
+import { CustomerManager } from './customers';
+import { disposeCachedHullMaterials } from './models/customerBoat';
+import { createPlanarShadow, type PlanarShadowDisc, type ShadowSurfaceBounds } from './planarShadow';
+import { createRiggedCharacter, type CharacterAnimState, type RiggedCharacter } from './skeleton';
+import { createMaterialPalette } from './textures';
+import { createPlanarWater } from './water';
+import { createWeatherFx } from './weatherFx';
+import { buildRiverWorld } from './worldLayout';
+
+export interface EngineStats {
+  fps: number;
+  frameTimeMs?: number;
+  minFps?: number;
+  drawCalls: number;
+  triangles: number;
+  lodHigh?: number;
+  lodMed?: number;
+  lodLow?: number;
+  shelfPropsVisible?: boolean;
+  bakedSourceMeshes?: number;
+  bakedBatches?: number;
+}
+
+export interface EngineCallbacks {
+  onInteractionChange: (zone: InteractionZone | null) => void;
+  onAction: (zone: InteractionZone) => void;
+  onCustomersChange: (list: ActiveCustomerData[]) => void;
+  onCustomerTimeout: (customerId: string) => void;
+  onClockTick: (deltaMinutes: number) => void;
+  onPoseSave: (pose: PlayerPose) => void;
+  onStatsUpdate: (stats: EngineStats) => void;
+  onDebugToggle: (which: 'f3' | 'f4') => void;
+  onViewModeChange: (mode: 'first' | 'third') => void;
+  onWeatherChange?: (weather: WeatherState) => void;
+  onOrderPreviewsChange?: (previews: ProjectedCustomerOrder[]) => void;
+  onEscape: () => void;
+}
+
+const _frustum = new THREE.Frustum();
+const _projScreen = new THREE.Matrix4();
+const _skyMorning = new THREE.Color('#c8e1ee');
+const _skyNoon = new THREE.Color('#9fd0eb');
+const _skyEvening = new THREE.Color('#de9363');
+const _skyNight = new THREE.Color('#182438');
+const _skyOvercast = new THREE.Color('#8ea5b2');
+const _waterMorning = new THREE.Color('#1d6968');
+const _waterNoon = new THREE.Color('#187478');
+const _waterEvening = new THREE.Color('#274759');
+const _waterNight = new THREE.Color('#0c1829');
+const _waterOvercast = new THREE.Color('#244f58');
+const _sunDay = new THREE.Color('#fff1d6');
+const _sunDusk = new THREE.Color('#ff9d5c');
+const _sunMoon = new THREE.Color('#7a9ad1');
+const _hemiSkyDay = new THREE.Color('#cde6f5');
+const _hemiSkyDusk = new THREE.Color('#7c6e8f');
+const _hemiSkyNight = new THREE.Color('#2b3c5c');
+const _hemiGroundDay = new THREE.Color('#7b6343');
+const _hemiGroundNight = new THREE.Color('#231d19');
+const _curSky = new THREE.Color();
+const _curWater = new THREE.Color();
+const _curSun = new THREE.Color();
+const _curHemiSky = new THREE.Color();
+const _curHemiGround = new THREE.Color();
+const _camFpPos = new THREE.Vector3();
+const _camTpPos = new THREE.Vector3();
+const _camSmoothTpPos = new THREE.Vector3();
+const _camLookAt = new THREE.Vector3();
+const _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _camQuatFp = new THREE.Quaternion();
+const _camQuatTp = new THREE.Quaternion();
+const _camLookMat = new THREE.Matrix4();
+const _camUp = new THREE.Vector3(0, 1, 0);
+
+export class RiverMarketEngine {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly isSoftwareGl: boolean;
+  private readonly water: ReturnType<typeof createPlanarWater>;
+  private readonly world: ReturnType<typeof buildRiverWorld>;
+  private readonly materials: ReturnType<typeof createMaterialPalette>;
+  private readonly playerRig: RiggedCharacter;
+  private readonly playerShadow: PlanarShadowDisc;
+  private readonly villagerRig: RiggedCharacter;
+  private readonly villagerShadow: PlanarShadowDisc;
+  private villagerLodTier: LodTier = 1;
+  private villagerAnimAccum = 0;
+  private readonly villagerNpcs: Array<{
+    rig: RiggedCharacter;
+    shadow: PlanarShadowDisc;
+    x: number;
+    z: number;
+    lodTier: LodTier;
+    animAccum: number;
+  }>;
+  private readonly customers: CustomerManager;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly fog: THREE.Fog;
+  private readonly weatherFx: ReturnType<typeof createWeatherFx>;
+  private readonly colliderDebugGroup = new THREE.Group();
+  private readonly callbacksRef: { current: EngineCallbacks };
+
+  private frameId = 0;
+  private disposed = false;
+  private lastTime = 0;
+  private elapsed = 0;
+  private mode: 'title' | 'playing' | 'paused' = 'title';
+  private panelOpen = false;
+  private clockPaused = false;
+  private graphicsQuality: GraphicsQuality = 'high';
+  private showColliders = false;
+
+  // Player kinematic state
+  private px = 0;
+  private py = 0;
+  private pz = -0.6;
+  private vx = 0;
+  private vz = 0;
+  private smoothMoveSpeed = 0;
+  private smoothBobWeight = 0;
+  private yaw = 0;
+  private targetYaw = 0;
+  private pitch = -0.05;
+  private targetPitch = -0.05;
+  private playerFacingYaw = Math.PI;
+  private viewMode: 'first' | 'third' = 'first';
+  private viewBlend = 0;
+  private openDoors = new Set<string>(['wh_door', 'boat_doors']);
+  private lastSessionOpen: boolean | null = null;
+  private liftOpen = false;
+  private travelSpinTimer = 0;
+
+  // Floating minimarket mooring & river crossing state
+  private boatStop: BoatStop = 'dock';
+  private boatZ = BOAT_DOCK_Z;
+  private boatTargetZ = BOAT_DOCK_Z;
+  private sailStartZ = BOAT_DOCK_Z;
+  private sailElapsed = 0;
+  private sailDuration = 2.0;
+  private boatBuoyancyOffset = 0;
+  private isSailing = false;
+  private sailPlayerOffsetX = 0;
+  private sailPlayerOffsetZ = 0;
+
+  // Game state mirror (synced via setGameState)
+  private day = 1;
+  private minuteOfDay = 360;
+  private reputation = 42;
+  private weatherOverride: WeatherPhase | null = null;
+  private weatherState: WeatherState = getWeatherState(1, 360);
+  private smoothWeather: WeatherState = getWeatherState(1, 360);
+  private smoothSunProgress = getSunProgress(360);
+  private smoothNightGlow = 0;
+  private lastWeatherLabel = '';
+  private clockAccumSec = 0;
+  private poseSaveAccumSec = 0;
+  private custSyncAccumSec = 0;
+  private orderPreviewAccumSec = 0;
+  private ambienceSyncAccumSec = 0;
+  private fpsAccumSec = 0;
+  private fpsFrames = 0;
+  private fpsLastWallMs = 0;
+  private fpsMaxFrameMs = 0;
+  private lastNearestId: string | null = null;
+
+  // Input state
+  private keys = new Set<string>();
+  private touchMove = { x: 0, z: 0 };
+  private hasPointerSample = false;
+  private snapCamera = true;
+  private hasSmoothTpPos = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private resizeObserver: ResizeObserver;
+
+  constructor(
+    container: HTMLElement,
+    initialPose: PlayerPose,
+    callbacksRef: { current: EngineCallbacks },
+    initialBoatStop: BoatStop = 'dock',
+    initialMinuteOfDay = 360
+  ) {
+    this.container = container;
+    this.callbacksRef = callbacksRef;
+
+    this.px = initialPose.x;
+    this.pz = initialPose.z;
+    this.yaw = normalizeAngle(initialPose.yaw);
+    this.targetYaw = this.yaw;
+    this.pitch = initialPose.pitch;
+    this.targetPitch = this.pitch;
+    this.playerFacingYaw = normalizeAngle(this.yaw + Math.PI);
+    this.viewMode = initialPose.viewMode;
+    this.viewBlend = this.viewMode === 'third' ? 1 : 0;
+    this.boatStop = initialBoatStop;
+    this.boatZ = initialBoatStop === 'village' ? BOAT_VILLAGE_Z : BOAT_DOCK_Z;
+    this.boatTargetZ = this.boatZ;
+    this.sailStartZ = this.boatZ;
+    this.minuteOfDay = initialMinuteOfDay;
+    this.smoothSunProgress = getSunProgress(initialMinuteOfDay);
+
+    // Detect software WebGL (SwiftShader/llvmpipe) to pace loop safely without changing scene content
+    this.isSoftwareGl = (() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    // Opaque WebGL canvas (MDN optimization!) with NO real-time shadow maps (planar shadows instead!)
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = false;
+
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    this.renderer.setSize(w, h);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#c8dce6');
+    this.fog = new THREE.Fog('#c8dce6', 26, 82);
+    this.scene.fog = this.fog;
+
+    // Procedural studio environment map so metal/freezer/chrome read brightly
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.15, 160);
+
+    // Warm directional key sun + cool sky/ground HemisphereLight
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.85);
+    this.sunLight.position.set(16, 22, 12);
+    this.scene.add(this.sunLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0xcde6f5, 0x7b6343, 0.85);
+    this.scene.add(this.hemiLight);
+
+    // Shared procedural textures & materials
+    this.materials = createMaterialPalette(this.renderer.capabilities.getMaxAnisotropy());
+
+    // Modular 3D world (merged static parts + separate moving parts + dual-stop SpatialGrids)
+    this.world = buildRiverWorld(this.materials);
+    this.world.shopBoatGroup.position.z = this.boatZ;
+    this.world.setBoatVisualStop(this.boatStop);
+    this.scene.add(this.world.root);
+
+    // Planar reflection river (widened channel z = 0.8..20.4)
+    this.water = createPlanarWater(-0.35, 130, 19.6, 10.6, this.isSoftwareGl);
+    this.scene.add(this.water.mesh);
+
+    // Optional URL weather preview param (?weather=sunny|breezy|shower|sunbreak)
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('weather');
+      if (isWeatherPhase(param)) {
+        this.weatherOverride = param;
+      }
+    }
+    // Dynamic tropical weather FX (drifting clouds, volumetric sun rays, rain streaks, river ripples)
+    this.weatherFx = createWeatherFx(-0.35);
+    this.scene.add(this.weatherFx.group);
+
+    // Rigged player character (hidden in first-person, visible in third-person & title tour)
+    this.playerRig = createRiggedCharacter({
+      skinColor: '#d29c6e',
+      shirtColor: '#f2ead9',
+      pantsColor: '#2e4a52',
+      hatColor: '#d8b46d',
+      hasCapingHat: true,
+      isVendor: true,
+    });
+    this.playerShadow = createPlanarShadow('player_planar_shadow');
+    this.scene.add(this.playerRig.root, this.playerShadow.mesh);
+
+    // Friendly wholesaler attendant standing near the goods lift
+    this.villagerRig = createRiggedCharacter({
+      skinColor: '#c68d5e',
+      shirtColor: '#b85c38',
+      pantsColor: '#3a4a54',
+      hasCapingHat: false,
+    });
+    this.villagerRig.root.position.set(16.6, 0, -2.5);
+    this.villagerRig.root.rotation.y = Math.PI * 0.1;
+    this.villagerShadow = createPlanarShadow('villager_planar_shadow');
+    this.scene.add(this.villagerRig.root, this.villagerShadow.mesh);
+
+    // Kampung neighbors standing by the coffee stall, balai gazebo, and east pier
+    this.villagerNpcs = this.world.villagerSpots.map((spot, idx) => {
+      const rig = createRiggedCharacter({
+        skinColor: spot.skin,
+        shirtColor: spot.shirt,
+        pantsColor: '#3a4a54',
+        hatColor: '#d4b472',
+        hasCapingHat: spot.hat,
+      });
+      rig.root.position.set(spot.x, 0, spot.z);
+      rig.root.rotation.y = spot.yaw;
+      const shadow = createPlanarShadow(`npc_shadow_${idx}`);
+      this.scene.add(rig.root, shadow.mesh);
+      return { rig, shadow, x: spot.x, z: spot.z, lodTier: 1 as LodTier, animAccum: 0 };
+    });
+
+    // Customer paddle-boat & walk-in minimarket manager
+    this.customers = new CustomerManager(this.scene, this.materials, this.world.blockedBoatBoxes);
+    this.customers.reseedForStop(this.boatStop, this.reputation, this.minuteOfDay);
+
+    // Build F4 collider debug overlay (hidden by default)
+    this.buildColliderDebugMesh();
+    this.colliderDebugGroup.visible = false;
+    this.scene.add(this.colliderDebugGroup);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.updateAtmosphere(0.016, true);
+    // Paint Frame 0 synchronously so the title screen is never blank sky on mount
+    this.step(0.016);
+    this.render();
+    this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+    this.lastTime = performance.now();
+    this.startLoop();
+  }
+
+  private buildColliderDebugMesh(): void {
+    while (this.colliderDebugGroup.children.length > 0) {
+      const child = this.colliderDebugGroup.children[0] as THREE.LineSegments;
+      this.colliderDebugGroup.remove(child);
+      child.geometry.dispose();
+    }
+    const lineMatWall = new THREE.LineBasicMaterial({ color: 0xef4444 });
+    const lineMatDoor = new THREE.LineBasicMaterial({ color: 0x22c55e });
+    const lineMatWater = new THREE.LineBasicMaterial({ color: 0x3b82f6 });
+
+    for (const c of this.world.grids[this.boatStop].all) {
+      const mat = c.tag === 'door' ? lineMatDoor : c.tag === 'water' ? lineMatWater : lineMatWall;
+      if (c.shape.kind === 'aabb') {
+        const w = c.shape.maxX - c.shape.minX;
+        const h = (c.shape.maxY ?? 1.5) - (c.shape.minY ?? 0);
+        const d = c.shape.maxZ - c.shape.minZ;
+        const g = new THREE.BoxGeometry(w, h, d);
+        const edges = new THREE.EdgesGeometry(g);
+        g.dispose();
+        const line = new THREE.LineSegments(edges, mat);
+        line.position.set(
+          (c.shape.minX + c.shape.maxX) * 0.5,
+          ((c.shape.minY ?? 0) + (c.shape.maxY ?? 1.5)) * 0.5,
+          (c.shape.minZ + c.shape.maxZ) * 0.5
+        );
+        line.userData.skipReflection = true;
+        this.colliderDebugGroup.add(line);
+      } else {
+        const g = new THREE.CylinderGeometry(c.shape.radius, c.shape.radius, 1.4, 12);
+        const edges = new THREE.EdgesGeometry(g);
+        g.dispose();
+        const line = new THREE.LineSegments(edges, mat);
+        line.position.set(c.shape.cx, 0.7, c.shape.cz);
+        line.userData.skipReflection = true;
+        this.colliderDebugGroup.add(line);
+      }
+    }
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointerenter', this.onPointerEnter);
+    window.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('webglcontextlost', this.onContextLost);
+  }
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private onPointerEnter = () => {
+    this.hasPointerSample = false;
+  };
+
+  private onBlur = () => {
+    this.keys.clear();
+    this.hasPointerSample = false;
+  };
+
+  private onVisibilityChange = () => {
+    this.keys.clear();
+    this.hasPointerSample = false;
+    if (document.hidden) {
+      this.callbacksRef.current.onPoseSave(this.getPose());
+      this.stopLoop();
+    } else {
+      this.lastTime = performance.now();
+      this.startLoop();
+    }
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    const key = e.key.toLowerCase();
+    if (e.key === 'F3') {
+      e.preventDefault();
+      this.callbacksRef.current.onDebugToggle('f3');
+      return;
+    }
+    if (e.key === 'F4') {
+      e.preventDefault();
+      this.showColliders = !this.showColliders;
+      this.colliderDebugGroup.visible = this.showColliders;
+      this.callbacksRef.current.onDebugToggle('f4');
+      return;
+    }
+    if (key === 'escape') {
+      this.callbacksRef.current.onEscape();
+      return;
+    }
+
+    if (this.mode !== 'playing' || this.panelOpen) return;
+    unlockAudio();
+
+    if (key === 'v' && !e.repeat) {
+      this.toggleViewMode();
+      return;
+    }
+    if (key === 'e' && !e.repeat) {
+      this.triggerNearestInteraction();
+      return;
+    }
+    this.keys.add(key);
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.key.toLowerCase());
+  };
+
+  private onPointerDown = () => {
+    if (this.mode !== 'playing' || this.panelOpen) return;
+    unlockAudio();
+    // Optional pointer lock on canvas click for seamless infinite 360° look (hover look already works even without lock!)
+    const dom = this.renderer.domElement;
+    if (document.pointerLockElement !== dom && typeof dom.requestPointerLock === 'function') {
+      try {
+        const res = dom.requestPointerLock() as unknown as Promise<void> | undefined;
+        res?.catch?.(() => {});
+      } catch {
+        // Ignore iframe pointer-lock restriction; direct mouse-move still works smoothly
+      }
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (this.mode !== 'playing' || this.panelOpen) {
+      this.hasPointerSample = false;
+      return;
+    }
+
+    let dx = 0;
+    let dy = 0;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      dx = e.movementX || 0;
+      dy = e.movementY || 0;
+    } else {
+      if (!this.hasPointerSample) {
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.hasPointerSample = true;
+        return;
+      }
+      dx = e.clientX - this.lastPointerX;
+      dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      // Guard against huge cursor re-entry jumps
+      if (Math.abs(dx) > 220 || Math.abs(dy) > 220) return;
+    }
+
+    this.targetYaw = normalizeAngle(this.targetYaw - dx * 0.0046);
+    this.targetPitch = Math.max(-0.85, Math.min(0.65, this.targetPitch - dy * 0.004));
+  };
+
+  public setTouchMove(x: number, z: number): void {
+    this.touchMove.x = x;
+    this.touchMove.z = z;
+  }
+
+  public toggleViewMode(): void {
+    this.viewMode = this.viewMode === 'first' ? 'third' : 'first';
+    this.callbacksRef.current.onViewModeChange(this.viewMode);
+    this.callbacksRef.current.onPoseSave(this.getPose());
+  }
+
+  public setMode(mode: 'title' | 'playing' | 'paused'): void {
+    if (this.mode !== mode && mode === 'playing') {
+      this.snapCamera = true;
+    }
+    this.mode = mode;
+    if (mode !== 'playing') {
+      this.keys.clear();
+      this.hasPointerSample = false;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    }
+    this.pushAmbienceUpdate();
+  }
+
+  public setPanelState(open: boolean, clockPaused: boolean): void {
+    this.panelOpen = open;
+    this.clockPaused = clockPaused;
+    this.hasPointerSample = false;
+    if (open) {
+      this.keys.clear();
+      this.callbacksRef.current.onOrderPreviewsChange?.([]);
+      this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    }
+    this.pushAmbienceUpdate();
+  }
+
+  private pushAmbienceUpdate(): void {
+    updateAmbience({
+      playerZ: this.pz,
+      minuteOfDay: this.minuteOfDay,
+      mode: this.mode === 'title' ? 'title' : 'playing',
+      paused: this.mode === 'paused' || this.clockPaused,
+      rainIntensity: this.weatherState.rainIntensity,
+    });
+  }
+
+  public syncState(data: {
+    day: number;
+    minuteOfDay: number;
+    reputation: number;
+    graphicsQuality: GraphicsQuality;
+    boatStop?: BoatStop;
+    engineTier?: number;
+    batches?: StockBatch[];
+    pricing?: Record<string, ProductPricing>;
+  }): void {
+    this.day = data.day;
+    const minuteDelta = Math.abs(data.minuteOfDay - this.minuteOfDay);
+    this.minuteOfDay = data.minuteOfDay;
+    this.reputation = data.reputation;
+    this.graphicsQuality = data.graphicsQuality;
+    if (data.engineTier !== undefined) {
+      this.sailDuration = getUpgradeLevel('engine', data.engineTier).sailAnimSeconds ?? 2.0;
+    }
+    if (data.pricing) {
+      this.customers.setPricing(data.pricing);
+    }
+    if (data.batches) {
+      const boatQuantities: Record<string, number> = {};
+      for (const b of data.batches) {
+        if (b.location === 'boat' && b.quantity > 0) {
+          boatQuantities[b.productId] = (boatQuantities[b.productId] ?? 0) + b.quantity;
+        }
+      }
+      this.world.syncBoatStock(boatQuantities);
+    }
+    if (data.boatStop && data.boatStop !== this.boatStop && !this.isSailing) {
+      this.setBoatStopImmediate(data.boatStop);
+    }
+    this.updateAtmosphere(0.016, minuteDelta > 30);
+    this.pushAmbienceUpdate();
+  }
+
+  public setBoatStopImmediate(stop: BoatStop): void {
+    this.boatStop = stop;
+    this.boatZ = stop === 'village' ? BOAT_VILLAGE_Z : BOAT_DOCK_Z;
+    this.boatTargetZ = this.boatZ;
+    this.sailStartZ = this.boatZ;
+    this.isSailing = false;
+    this.world.shopBoatGroup.position.z = this.boatZ;
+    this.world.shopBoatGroup.rotation.set(0, 0, 0);
+    this.world.setBoatVisualStop(stop);
+    this.buildColliderDebugMesh();
+    this.lastNearestId = null;
+    this.customers.reseedForStop(stop, this.reputation, this.minuteOfDay);
+    this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+  }
+
+  public sailToStop(stop: BoatStop): void {
+    if (this.boatStop === stop && !this.isSailing) return;
+    // Safely bring the shopkeeper aboard inside the wheelhouse area for the crossing
+    const onBoat =
+      Math.abs(this.px) <= 5.8 &&
+      this.pz >= this.boatZ - 3.6 &&
+      this.pz <= this.boatZ + 3.6;
+    if (!onBoat) {
+      this.px = -3.6;
+      this.pz = this.boatZ - 1.4;
+      this.snapCamera = true;
+    }
+    this.sailPlayerOffsetX = Math.max(-4.8, Math.min(4.8, this.px));
+    this.sailPlayerOffsetZ = Math.max(-2.6, Math.min(2.4, this.pz - this.boatZ));
+
+    this.vx = 0;
+    this.vz = 0;
+    this.smoothMoveSpeed = 0;
+    this.smoothBobWeight = 0;
+    this.boatStop = stop;
+    this.sailStartZ = this.boatZ;
+    this.sailElapsed = 0;
+    this.boatTargetZ = stop === 'village' ? BOAT_VILLAGE_Z : BOAT_DOCK_Z;
+    this.isSailing = true;
+    this.travelSpinTimer = 2.4;
+    this.lastNearestId = null;
+    this.callbacksRef.current.onInteractionChange(null);
+    this.customers.clearAll();
+    this.callbacksRef.current.onCustomersChange([]);
+    playBoatHornAndEngine();
+  }
+
+  public triggerTravelEffect(): void {
+    this.travelSpinTimer = 1.8;
+  }
+
+  public resolveCustomer(customerId: string, happy: boolean): void {
+    this.customers.triggerServed(customerId, happy);
+    this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+  }
+
+  public triggerNearestInteraction(): void {
+    if (this.isSailing) return;
+    const zone = findNearestInteraction(this.px, this.pz, this.world.interactionsByStop[this.boatStop]);
+    if (!zone) return;
+    if (zone.action === 'door' && zone.doorId) {
+      if (this.openDoors.has(zone.doorId)) {
+        if (zone.doorId === 'boat_doors') {
+          const dockDoorZ = this.boatZ - 3.0;
+          const riverDoorZ = this.boatZ + 2.7;
+          if (Math.abs(this.px) < 1.95 && Math.abs(this.pz - dockDoorZ) < 0.65) {
+            this.pz = this.pz < dockDoorZ ? dockDoorZ - 0.65 : dockDoorZ + 0.65;
+          } else if (Math.abs(this.px) < 1.95 && Math.abs(this.pz - riverDoorZ) < 0.65) {
+            this.pz = this.pz < riverDoorZ ? riverDoorZ - 0.65 : riverDoorZ + 0.65;
+          }
+        }
+        this.openDoors.delete(zone.doorId);
+      } else {
+        this.openDoors.add(zone.doorId);
+      }
+      playWoodClick();
+      return;
+    }
+    if (zone.action === 'lift') {
+      this.liftOpen = !this.liftOpen;
+      playWoodClick();
+      return;
+    }
+    playWoodClick();
+    this.callbacksRef.current.onAction(zone);
+  }
+
+  public setPose(pose: PlayerPose): void {
+    this.px = pose.x;
+    this.pz = pose.z;
+    this.yaw = normalizeAngle(pose.yaw);
+    this.targetYaw = this.yaw;
+    this.pitch = pose.pitch;
+    this.targetPitch = this.pitch;
+    this.playerFacingYaw = normalizeAngle(this.yaw + Math.PI);
+    this.viewMode = pose.viewMode;
+    this.viewBlend = this.viewMode === 'third' ? 1 : 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.smoothMoveSpeed = 0;
+    this.smoothBobWeight = 0;
+    this.snapCamera = true;
+    this.callbacksRef.current.onViewModeChange(this.viewMode);
+  }
+
+  private inferArea(): PlaceId {
+    if (this.pz >= this.boatZ - 4.0 && this.pz <= this.boatZ + 4.0 && Math.abs(this.px) <= 6.85) {
+      return 'boat';
+    }
+    if (this.pz >= 19.2) return 'village';
+    if (this.pz >= -2.1 && this.pz <= 2.4 && Math.abs(this.px) <= 8.4) return 'dock';
+    if (this.px < -5.0 && this.pz > -9.2 && this.pz < -3.2) return 'house';
+    if (this.px > 4.0 && this.px < 11.2 && this.pz > -9.2 && this.pz < -3.2) return 'warehouse';
+    if (this.px > 14.0) return 'wholesaler';
+    return 'road';
+  }
+
+  public getPose(): PlayerPose {
+    return {
+      x: Number(this.px.toFixed(2)),
+      y: Number(this.py.toFixed(2)),
+      z: Number(this.pz.toFixed(2)),
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+      viewMode: this.viewMode,
+      area: this.inferArea(),
+    };
+  }
+
+  private getFloorHeight(x: number, z: number): { y: number; bounds: ShadowSurfaceBounds } {
+    if (z >= this.boatZ - 4.05 && z <= this.boatZ + 4.05 && Math.abs(x) <= 6.85) {
+      return {
+        y: 0.15 + this.boatBuoyancyOffset,
+        bounds: {
+          minX: -6.7,
+          maxX: 6.7,
+          minZ: this.boatZ - 3.9,
+          maxZ: this.boatZ + 3.9,
+          y: 0.16 + this.boatBuoyancyOffset,
+        },
+      };
+    }
+    if (z >= 19.3) {
+      return { y: 0.14, bounds: { minX: -14.5, maxX: 14.5, minZ: 19.5, maxZ: 25.8, y: 0.15 } };
+    }
+    if (z >= -2.0 && Math.abs(x) <= 8.4) {
+      return { y: 0.14, bounds: { minX: -8.3, maxX: 8.3, minZ: -2.0, maxZ: 2.0, y: 0.15 } };
+    }
+    if (x > -11.7 && x < -5.3 && z > -8.7 && z < -3.7) {
+      return { y: 0.84, bounds: { minX: -11.5, maxX: -5.5, minZ: -8.5, maxZ: -3.9, y: 0.84 } };
+    }
+    if (x > 4.0 && x < 11.0 && z > -9.0 && z < -3.4) {
+      return { y: 0.2, bounds: { minX: 4.1, maxX: 10.9, minZ: -8.9, maxZ: -3.5, y: 0.2 } };
+    }
+    return { y: 0.04, bounds: { minX: -34, maxX: 40, minZ: -17, maxZ: 1.0, y: 0.04 } };
+  }
+
+  private computeNightFactor(minuteOfDay: number, rainIntensity: number): number {
+    const m = ((minuteOfDay % 1440) + 1440) % 1440;
+    let night = 0;
+    if (m < 350) night = 1;
+    else if (m < 420) night = 1 - smoothstep01((m - 350) / 70);
+    else if (m >= 1005 && m < 1160) night = smoothstep01((m - 1005) / 155);
+    else if (m >= 1160) night = 1;
+    return Math.min(1, Math.max(night, rainIntensity * 0.4));
+  }
+
+  private computeTwilightFactor(minuteOfDay: number): number {
+    const m = ((minuteOfDay % 1440) + 1440) % 1440;
+    if (m < 340) return 1;
+    if (m < 405) return 1 - smoothstep01((m - 340) / 65);
+    if (m >= 1035 && m < 1170) return smoothstep01((m - 1035) / 135);
+    if (m >= 1170) return 1;
+    return 0;
+  }
+
+  private updateAtmosphere(dt: number, instant = false): void {
+    const targetP = getSunProgress(this.minuteOfDay); // 0 = dawn, 0.5 = noon, 1 = dusk
+    const weather = getWeatherState(this.day, this.minuteOfDay, this.weatherOverride);
+    this.weatherState = weather;
+    if (weather.label !== this.lastWeatherLabel) {
+      this.lastWeatherLabel = weather.label;
+      this.callbacksRef.current.onWeatherChange?.(weather);
+    }
+
+    const targetNight = this.computeNightFactor(this.minuteOfDay, weather.rainIntensity);
+
+    if (instant || Math.abs(targetP - this.smoothSunProgress) > 0.25) {
+      this.smoothSunProgress = targetP;
+      this.smoothNightGlow = targetNight;
+      this.smoothWeather = { ...weather };
+    } else {
+      this.smoothSunProgress = dampValue(this.smoothSunProgress, targetP, 2.5, dt);
+      this.smoothNightGlow = dampValue(this.smoothNightGlow, targetNight, 2.2, dt);
+      this.smoothWeather = {
+        phase: weather.phase,
+        label: weather.label,
+        rainIntensity: dampValue(this.smoothWeather.rainIntensity, weather.rainIntensity, 1.6, dt),
+        cloudCover: dampValue(this.smoothWeather.cloudCover, weather.cloudCover, 1.6, dt),
+        sunRayStrength: dampValue(this.smoothWeather.sunRayStrength, weather.sunRayStrength, 1.6, dt),
+        windStrength: dampValue(this.smoothWeather.windStrength, weather.windStrength, 1.6, dt),
+        mistFactor: dampValue(this.smoothWeather.mistFactor, weather.mistFactor, 1.6, dt),
+      };
+    }
+
+    const p = this.smoothSunProgress;
+    const sw = this.smoothWeather;
+    const twilightMix = this.computeTwilightFactor(this.minuteOfDay);
+
+    if (p < 0.5) {
+      _curSky.lerpColors(_skyMorning, _skyNoon, p * 2);
+      _curWater.lerpColors(_waterMorning, _waterNoon, p * 2);
+    } else {
+      _curSky.lerpColors(_skyNoon, _skyEvening, (p - 0.5) * 2);
+      _curWater.lerpColors(_waterNoon, _waterEvening, (p - 0.5) * 2);
+    }
+
+    if (twilightMix > 0.01) {
+      _curSky.lerp(_skyNight, twilightMix * 0.92);
+      _curWater.lerp(_waterNight, twilightMix * 0.88);
+    }
+
+    // Soft overcast cooling & tropical mist during passing rain showers
+    const overcastMix = sw.cloudCover * 0.4 + sw.rainIntensity * 0.42;
+    _curSky.lerp(_skyOvercast, Math.min(0.8, overcastMix * (1 - twilightMix * 0.65)));
+    _curWater.lerp(_waterOvercast, Math.min(0.7, sw.rainIntensity * 0.65));
+
+    const fogNear = THREE.MathUtils.lerp(26, 15, sw.mistFactor);
+    const fogFar = THREE.MathUtils.lerp(82, 54, sw.mistFactor);
+    this.fog.near = fogNear;
+    this.fog.far = fogFar;
+
+    this.scene.background = _curSky;
+    this.fog.color.copy(_curSky);
+    this.water.setSunColors(_curSky, _curWater);
+    this.water.setRainIntensity(sw.rainIntensity, fogNear, fogFar);
+
+    const angle = THREE.MathUtils.lerp(0.32, Math.PI - 0.32, p);
+    const sx = Math.cos(angle) * 28;
+    const sy = Math.max(8, Math.sin(angle) * 26);
+    const sz = 11;
+    this.sunLight.position.set(sx, sy, sz);
+    const warmth = 1 - Math.abs(p - 0.5) * 2;
+    const duskArc = Math.min(1, twilightMix * 2);
+    _curSun.lerpColors(_sunDay, _sunDusk, duskArc);
+    if (twilightMix > 0.5) {
+      _curSun.lerp(_sunMoon, (twilightMix - 0.5) * 2);
+    }
+    this.sunLight.color.copy(_curSun);
+
+    _curHemiSky.lerpColors(_hemiSkyDay, _hemiSkyDusk, duskArc);
+    if (twilightMix > 0.45) {
+      _curHemiSky.lerp(_hemiSkyNight, (twilightMix - 0.45) / 0.55);
+    }
+    _curHemiGround.lerpColors(_hemiGroundDay, _hemiGroundNight, twilightMix);
+    this.hemiLight.color.copy(_curHemiSky);
+    this.hemiLight.groundColor.copy(_curHemiGround);
+
+    const rainDim = THREE.MathUtils.lerp(1.0, 0.44, sw.rainIntensity);
+    const cloudDim = THREE.MathUtils.lerp(1.0, 0.78, sw.cloudCover * 0.5);
+    const nightSunScale = THREE.MathUtils.lerp(1.0, 0.22, twilightMix);
+    this.sunLight.intensity = (1.35 + warmth * 0.65) * rainDim * cloudDim * nightSunScale;
+    this.hemiLight.intensity =
+      THREE.MathUtils.lerp(0.85, 0.7, sw.rainIntensity) * THREE.MathUtils.lerp(1.0, 0.3, twilightMix);
+    // Dim the studio RoomEnvironment probe at dusk/night so warm lanterns & shop interiors actually pop!
+    this.scene.environmentIntensity =
+      THREE.MathUtils.lerp(0.95, 0.65, sw.rainIntensity) * THREE.MathUtils.lerp(1.0, 0.14, twilightMix);
+    this.world.setNightGlow(this.smoothNightGlow, this.elapsed);
+  }
+
+  private startLoop(): void {
+    if (this.frameId || this.disposed) return;
+    const tick = () => {
+      if (this.disposed || document.hidden) {
+        this.frameId = 0;
+        return;
+      }
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      this.lastTime = now;
+      this.step(dt);
+      this.render();
+
+      if (this.isSoftwareGl) {
+        this.afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (this.isSoftwareGl) {
+      this.frameId = window.setTimeout(tick, 16);
+    } else {
+      this.frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  private stopLoop(): void {
+    if (this.frameId) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+      this.frameId = 0;
+    }
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed || document.hidden) {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = 0;
+        return;
+      }
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.ALREADY_SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private step(dt: number): void {
+    this.elapsed += dt;
+    const open = isShopOpen(this.day, this.minuteOfDay);
+
+    this.ambienceSyncAccumSec += dt;
+    if (this.ambienceSyncAccumSec >= 0.25) {
+      this.ambienceSyncAccumSec = 0;
+      this.pushAmbienceUpdate();
+    }
+
+    this.updateAtmosphere(dt, false);
+
+    // Subtle river buoyancy & smoothstep river crossing curve for the floating minimarket barge
+    const floatY = -0.35 + Math.sin(this.elapsed * 1.15) * 0.014;
+    this.boatBuoyancyOffset = floatY + 0.35;
+    const floatRoll = Math.sin(this.elapsed * 0.85) * 0.005;
+    let sailPitch = 0;
+    let sailRoll = 0;
+
+    if (this.isSailing) {
+      this.sailElapsed += dt;
+      const u = Math.min(1, this.sailElapsed / this.sailDuration);
+      const eased = smoothstep01(u);
+      this.boatZ = THREE.MathUtils.lerp(this.sailStartZ, this.boatTargetZ, eased);
+      const dir = this.boatTargetZ > this.sailStartZ ? -1 : 1;
+      sailPitch = Math.sin(u * Math.PI) * 0.022 * dir;
+      sailRoll = Math.sin(u * Math.PI * 2) * 0.012;
+      this.px = this.sailPlayerOffsetX;
+      this.pz = this.boatZ + this.sailPlayerOffsetZ;
+
+      if (u >= 1) {
+        this.boatZ = this.boatTargetZ;
+        this.isSailing = false;
+        this.world.setBoatVisualStop(this.boatStop);
+        this.buildColliderDebugMesh();
+        this.customers.reseedForStop(this.boatStop, this.reputation, this.minuteOfDay);
+        this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+      }
+    }
+    this.world.shopBoatGroup.position.set(0, floatY, this.boatZ);
+    this.world.shopBoatGroup.rotation.set(sailPitch, 0, floatRoll + sailRoll);
+
+    // Sync minimarket door open/closed state with selling session transitions or Village Stop arrivals
+    const effectiveOpen =
+      this.boatStop === 'village' ? this.day % 7 !== 0 : open;
+    if (this.lastSessionOpen !== effectiveOpen) {
+      if (effectiveOpen) {
+        this.openDoors.add('boat_doors');
+        this.lastSessionOpen = true;
+      } else {
+        const dockDoorZ = this.boatZ - 3.0;
+        const riverDoorZ = this.boatZ + 2.7;
+        const inDockDoor = Math.abs(this.px) < 1.95 && Math.abs(this.pz - dockDoorZ) < 0.7;
+        const inRiverDoor = Math.abs(this.px) < 1.95 && Math.abs(this.pz - riverDoorZ) < 0.7;
+        if (!inDockDoor && !inRiverDoor) {
+          this.openDoors.delete('boat_doors');
+          this.lastSessionOpen = false;
+        }
+      }
+    }
+
+    // Advance game clock: 1 real second = 1 game minute (paused in menus, NOT paused while serving POS)
+    if (this.mode === 'playing' && !this.clockPaused) {
+      this.clockAccumSec += dt;
+      if (this.clockAccumSec >= 1.0) {
+        const mins = Math.floor(this.clockAccumSec);
+        this.clockAccumSec -= mins;
+        this.callbacksRef.current.onClockTick(mins);
+      }
+    }
+
+    // Smooth pointer look damping
+    if (this.mode === 'playing' && !this.panelOpen) {
+      this.yaw = dampAngle(this.yaw, this.targetYaw, 26, dt);
+      this.pitch = dampValue(this.pitch, this.targetPitch, 26, dt);
+    }
+
+    // Velocity-damped player movement (suppressed briefly while crossing the river)
+    const activeGrid = this.world.grids[this.boatStop];
+    const activeInteractions = this.world.interactionsByStop[this.boatStop];
+    let targetVx = 0;
+    let targetVz = 0;
+    let hasMoveInput = false;
+
+    if (this.mode === 'playing' && !this.panelOpen && !this.isSailing) {
+      let forward = this.touchMove.z;
+      let strafe = this.touchMove.x;
+      if (this.keys.has('w') || this.keys.has('arrowup')) forward += 1;
+      if (this.keys.has('s') || this.keys.has('arrowdown')) forward -= 1;
+      if (this.keys.has('a') || this.keys.has('arrowleft')) strafe -= 1;
+      if (this.keys.has('d') || this.keys.has('arrowright')) strafe += 1;
+
+      const mag = Math.hypot(forward, strafe);
+      if (mag > 0.01) {
+        hasMoveInput = true;
+        forward /= Math.max(1, mag);
+        strafe /= Math.max(1, mag);
+        const sprinting = this.keys.has('shift');
+        const speed = (sprinting ? 6.4 : 3.9) * Math.min(1, mag);
+        const fwdX = -Math.sin(this.yaw);
+        const fwdZ = -Math.cos(this.yaw);
+        const rgtX = Math.cos(this.yaw);
+        const rgtZ = -Math.sin(this.yaw);
+        targetVx = (fwdX * forward + rgtX * strafe) * speed;
+        targetVz = (fwdZ * forward + rgtZ * strafe) * speed;
+      }
+
+      const accelLambda = hasMoveInput ? 16 : 13;
+      this.vx = dampValue(this.vx, targetVx, accelLambda, dt);
+      this.vz = dampValue(this.vz, targetVz, accelLambda, dt);
+
+      const speedNow = Math.hypot(this.vx, this.vz);
+      if (speedNow > 0.025) {
+        const dynamicCircles = [
+          { cx: 16.6, cz: -2.5, radius: 0.42 },
+          ...this.villagerNpcs.map((npc) => ({ cx: npc.x, cz: npc.z, radius: 0.42 })),
+          ...this.customers.getSolidCircles(),
+        ];
+        const resolved = moveWithCollisions(
+          this.px,
+          this.pz,
+          this.vx * dt,
+          this.vz * dt,
+          0.38,
+          activeGrid,
+          this.openDoors,
+          dynamicCircles
+        );
+        this.px = resolved.x;
+        this.pz = resolved.z;
+
+        this.poseSaveAccumSec += dt;
+        if (this.poseSaveAccumSec >= 4.0) {
+          this.poseSaveAccumSec = 0;
+          this.callbacksRef.current.onPoseSave(this.getPose());
+        }
+      } else {
+        this.vx = 0;
+        this.vz = 0;
+        const people = this.customers.getSolidCircles();
+        for (const p of people) {
+          const dx = this.px - p.cx;
+          const dz = this.pz - p.cz;
+          const minD = 0.38 + p.radius;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.001 && d < minD) {
+            const push = (minD - d) * Math.min(1, dt * 10);
+            const res = moveWithCollisions(
+              this.px,
+              this.pz,
+              (dx / d) * push,
+              (dz / d) * push,
+              0.38,
+              activeGrid,
+              this.openDoors
+            );
+            this.px = res.x;
+            this.pz = res.z;
+          }
+        }
+      }
+
+      const nearest = findNearestInteraction(this.px, this.pz, activeInteractions);
+      const nextId = nearest ? nearest.id : null;
+      if (nextId !== this.lastNearestId) {
+        this.lastNearestId = nextId;
+        this.callbacksRef.current.onInteractionChange(nearest);
+      }
+    } else {
+      this.vx = dampValue(this.vx, 0, 14, dt);
+      this.vz = dampValue(this.vz, 0, 14, dt);
+    }
+
+    const actualSpeed = Math.hypot(this.vx, this.vz);
+    this.smoothMoveSpeed = dampValue(this.smoothMoveSpeed, actualSpeed, 12, dt);
+    this.smoothBobWeight = dampValue(this.smoothBobWeight, this.smoothMoveSpeed > 0.35 ? 1 : 0, 10, dt);
+    const animState: CharacterAnimState =
+      this.smoothMoveSpeed > 4.9 ? 'run' : this.smoothMoveSpeed > 0.28 ? 'walk' : 'idle';
+
+    // Smooth floor height for player rig (dock / house deck / boat deck / village pier)
+    const floor = this.getFloorHeight(this.px, this.pz);
+    this.py = dampValue(this.py, floor.y, 14, dt);
+
+    // Smooth camera (title tour vs continuous first-person <-> third-person blend with wall pull-in)
+    const targetViewBlend = this.viewMode === 'third' ? 1 : 0;
+    if (this.snapCamera) {
+      this.viewBlend = targetViewBlend;
+    } else {
+      this.viewBlend = dampValue(this.viewBlend, targetViewBlend, 9, dt);
+    }
+
+    let hidePlayerTooClose = false;
+    if (this.mode === 'title') {
+      const orbitAngle = Math.sin(this.elapsed * 0.12) * 0.22 + 0.44;
+      const dist = 16.5;
+      this.camera.position.set(
+        Math.sin(orbitAngle) * dist,
+        7.4 + Math.sin(this.elapsed * 0.18) * 0.3,
+        this.boatStop === 'village'
+          ? this.boatZ - 9.5
+          : Math.min(18.5, Math.cos(orbitAngle) * dist + 0.5)
+      );
+      this.camera.lookAt(-1.2, 1.5, this.boatZ);
+      this.snapCamera = false;
+    } else {
+      const fpEyeY = this.py + 1.62 + this.smoothBobWeight * Math.sin(this.elapsed * 9) * 0.034;
+      _camFpPos.set(this.px, fpEyeY, this.pz);
+      _camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+      _camQuatFp.setFromEuler(_camEuler);
+
+      if (this.viewBlend <= 0.005) {
+        this.camera.position.copy(_camFpPos);
+        this.camera.quaternion.copy(_camQuatFp);
+        hidePlayerTooClose = true;
+        this.hasSmoothTpPos = false;
+        this.snapCamera = false;
+      } else {
+        const insideBoat =
+          this.pz >= this.boatZ - 3.6 &&
+          this.pz <= this.boatZ + 3.4 &&
+          Math.abs(this.px) <= 6.2;
+        const anchorY = this.py + (insideBoat ? 1.52 : 1.72);
+        const desiredDist = insideBoat ? 3.1 : 4.5;
+        const cosPitch = Math.cos(this.pitch);
+        const rgtX = Math.cos(this.yaw);
+        const rgtZ = -Math.sin(this.yaw);
+        const tx = this.px + Math.sin(this.yaw) * cosPitch * desiredDist + rgtX * 0.35;
+        const rawTy = anchorY - Math.sin(this.pitch) * desiredDist + (insideBoat ? 0.38 : 1.05);
+        const ty = insideBoat ? Math.min(2.95, Math.max(0.95, rawTy)) : Math.max(0.95, rawTy);
+        const tz = this.pz + Math.cos(this.yaw) * cosPitch * desiredDist + rgtZ * 0.35;
+        const pulled = pullCameraFromWalls(
+          this.px,
+          anchorY,
+          this.pz,
+          tx,
+          ty,
+          tz,
+          activeGrid,
+          this.openDoors,
+          0.35
+        );
+        _camTpPos.set(pulled.x, pulled.y, pulled.z);
+        if (this.snapCamera || !this.hasSmoothTpPos) {
+          _camSmoothTpPos.copy(_camTpPos);
+          this.hasSmoothTpPos = true;
+        } else {
+          const curDistSq =
+            (_camSmoothTpPos.x - this.px) ** 2 + (_camSmoothTpPos.z - this.pz) ** 2;
+          const targetDistSq =
+            (_camTpPos.x - this.px) ** 2 + (_camTpPos.z - this.pz) ** 2;
+          const lambda = targetDistSq < curDistSq - 0.04 ? 40 : 14;
+          const posAlpha = 1 - Math.exp(-lambda * dt);
+          _camSmoothTpPos.lerp(_camTpPos, posAlpha);
+        }
+
+        _camLookAt.set(this.px + rgtX * 0.2, anchorY, this.pz + rgtZ * 0.2);
+        _camLookMat.lookAt(_camSmoothTpPos, _camLookAt, _camUp);
+        _camQuatTp.setFromRotationMatrix(_camLookMat);
+
+        this.camera.position.lerpVectors(_camFpPos, _camSmoothTpPos, this.viewBlend);
+        this.camera.quaternion.copy(_camQuatFp).slerp(_camQuatTp, this.viewBlend);
+
+        const camDist = Math.hypot(this.camera.position.x - this.px, this.camera.position.z - this.pz);
+        if (this.viewBlend < 0.24 || camDist < 1.15) {
+          hidePlayerTooClose = true;
+        }
+        this.snapCamera = false;
+      }
+    }
+
+    // Update player rigged mesh visibility, smooth facing & animation (hide when inside skull / FP)
+    this.playerFacingYaw = dampAngle(this.playerFacingYaw, this.yaw + Math.PI, 14, dt);
+    this.playerRig.root.visible = (this.mode === 'title' || this.viewBlend > 0.2) && !hidePlayerTooClose;
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.playerFacingYaw;
+    if (this.playerRig.root.visible) {
+      this.playerRig.updateAnimation(dt, animState, this.smoothMoveSpeed);
+    }
+
+    // Update drifting clouds, diagonal sun rays, rain streaks & river ripples
+    const sunWarmth = 1 - Math.abs(this.smoothSunProgress - 0.5) * 2;
+    const weatherAnchorX = this.mode === 'title' ? 0 : this.px;
+    const weatherAnchorZ = this.mode === 'title' ? 6.2 : this.pz;
+    this.weatherFx.update(
+      dt,
+      this.elapsed,
+      this.smoothWeather,
+      this.sunLight.position,
+      weatherAnchorX,
+      weatherAnchorZ,
+      sunWarmth
+    );
+
+    // Sun direction vector for planar shadows
+    const sunLen = Math.max(0.01, this.sunLight.position.length());
+    const sdx = this.sunLight.position.x / sunLen;
+    const sdy = this.sunLight.position.y / sunLen;
+    const sdz = this.sunLight.position.z / sunLen;
+
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+
+    // Distance-based prop culling (interior shelf goods & distant dock crates)
+    this.world.updateLod(camX, camZ, this.boatZ);
+
+    this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
+
+    // Update frustum for culling off-screen character animation
+    _projScreen.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projScreen);
+
+    let npcHigh = 0;
+    let npcMed = 0;
+    let npcLow = 0;
+
+    // Wholesaler attendant NPC LOD animation & shadow culling
+    const vDistSq = distanceSq2(camX, camZ, 16.6, -2.5);
+    this.villagerLodTier = computeLodTier(vDistSq, this.villagerLodTier);
+    if (this.villagerLodTier === 0) npcHigh++;
+    else if (this.villagerLodTier === 1) npcMed++;
+    else npcLow++;
+    if (shouldShowPlanarShadow(vDistSq, this.villagerShadow.mesh.visible)) {
+      this.villagerShadow.update(16.6, -2.5, 0.36, 0.36, sdx, sdz, sdy, {
+        minX: 12,
+        maxX: 24,
+        minZ: -10,
+        maxZ: 0.8,
+        y: 0.04,
+      });
+    } else {
+      this.villagerShadow.mesh.visible = false;
+    }
+    if (_frustum.containsPoint(this.villagerRig.root.position)) {
+      const interval = getAnimIntervalForTier(this.villagerLodTier);
+      this.villagerAnimAccum += dt;
+      if (interval === 0 || this.villagerAnimAccum >= interval) {
+        this.villagerRig.updateAnimation(this.villagerAnimAccum, 'idle', 0);
+        this.villagerAnimAccum = 0;
+      }
+    }
+
+    // Kampung neighbors LOD animation & shadow culling
+    for (const npc of this.villagerNpcs) {
+      const distSq = distanceSq2(camX, camZ, npc.x, npc.z);
+      npc.lodTier = computeLodTier(distSq, npc.lodTier);
+      if (npc.lodTier === 0) npcHigh++;
+      else if (npc.lodTier === 1) npcMed++;
+      else npcLow++;
+      if (shouldShowPlanarShadow(distSq, npc.shadow.mesh.visible)) {
+        npc.shadow.update(npc.x, npc.z, 0.34, 0.34, sdx, sdz, sdy, {
+          minX: -32,
+          maxX: 36,
+          minZ: -12,
+          maxZ: 1.0,
+          y: 0.04,
+        });
+      } else {
+        npc.shadow.mesh.visible = false;
+      }
+      if (_frustum.containsPoint(npc.rig.root.position)) {
+        const interval = getAnimIntervalForTier(npc.lodTier);
+        npc.animAccum += dt;
+        if (interval === 0 || npc.animAccum >= interval) {
+          npc.rig.updateAnimation(npc.animAccum, 'idle', 0);
+          npc.animAccum = 0;
+        }
+      }
+    }
+
+    // Animate moving parts (doors, shutters, ceiling fan, lanterns, cash drawer, wheels, goods lift)
+    if (this.travelSpinTimer > 0) this.travelSpinTimer -= dt;
+    for (const mp of this.world.movingParts) {
+      let target = mp.closedValue;
+      if (mp.trigger === 'door' && mp.doorId) {
+        target = this.openDoors.has(mp.doorId) ? mp.openValue : mp.closedValue;
+      } else if (mp.trigger === 'openSession') {
+        target = open ? mp.openValue : mp.closedValue;
+      } else if (mp.trigger === 'interact') {
+        target = this.panelOpen ? mp.openValue : mp.closedValue;
+      } else if (mp.trigger === 'lift') {
+        target = this.liftOpen ? mp.openValue : mp.closedValue;
+      } else if (mp.trigger === 'always') {
+        if (mp.motion === 'spinY') {
+          mp.currentValue += dt * 3.8;
+          mp.pivot.rotation.y = mp.currentValue;
+          continue;
+        }
+        if (mp.motion === 'swayZ') {
+          mp.pivot.rotation.z = Math.sin(this.elapsed * 2.1) * mp.openValue;
+          continue;
+        }
+      } else if (mp.trigger === 'travel') {
+        if (this.travelSpinTimer > 0) {
+          mp.currentValue += dt * 14;
+          if (mp.motion === 'spinY') mp.pivot.rotation.y = mp.currentValue;
+          else mp.pivot.rotation.x = mp.currentValue;
+        }
+        continue;
+      }
+
+      mp.currentValue = THREE.MathUtils.damp(mp.currentValue, target, 7, dt);
+      if (mp.motion === 'hingeY') mp.pivot.rotation.y = mp.currentValue;
+      else if (mp.motion === 'hingeX') mp.pivot.rotation.x = mp.currentValue;
+      else if (mp.motion === 'slideX') mp.pivot.position.x = mp.currentValue;
+      else if (mp.motion === 'slideZ') mp.pivot.position.z = mp.currentValue;
+      else if (mp.motion === 'liftY') mp.pivot.position.y = mp.currentValue;
+    }
+
+    // Update customer paddle boats & on-foot village kids/families (frozen briefly during crossing)
+    if (!this.isSailing) {
+      this.customers.update(
+        dt,
+        this.elapsed,
+        open,
+        this.reputation,
+        this.mode !== 'playing' || this.clockPaused,
+        _frustum,
+        sdx,
+        sdz,
+        sdy,
+        (timedOutId) => {
+          playWaterSplash();
+          this.callbacksRef.current.onCustomerTimeout(timedOutId);
+        },
+        { x: this.px, z: this.pz, radius: 0.38 },
+        this.boatStop,
+        this.boatZ,
+        this.minuteOfDay,
+        this.day,
+        camX,
+        camZ
+      );
+    }
+
+    // Sync customer list to React UI at ~2 Hz (never 60Hz!)
+    this.custSyncAccumSec += dt;
+    if (this.custSyncAccumSec >= 0.5) {
+      this.custSyncAccumSec = 0;
+      this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
+    }
+
+    // Update quick-view 3D order preview bubbles at ~12Hz while active in the world
+    if (this.mode === 'playing' && !this.panelOpen && !this.isSailing) {
+      this.orderPreviewAccumSec += dt;
+      if (this.orderPreviewAccumSec >= 0.08) {
+        this.orderPreviewAccumSec = 0;
+        this.callbacksRef.current.onOrderPreviewsChange?.(
+          this.customers.getProjectedOrderPreviews(this.camera, this.px, this.pz)
+        );
+      }
+    }
+
+    // Update wall-clock FPS, frame time (ms), and draw-call counter (~2 Hz, decoupled from clamped physics dt)
+    const wallNow = performance.now();
+    if (this.fpsLastWallMs === 0) {
+      this.fpsLastWallMs = wallNow;
+    } else {
+      const wallDtMs = Math.max(0.1, wallNow - this.fpsLastWallMs);
+      this.fpsLastWallMs = wallNow;
+      if (wallDtMs <= 2000) {
+        this.fpsAccumSec += wallDtMs / 1000;
+        this.fpsFrames += 1;
+        if (wallDtMs > this.fpsMaxFrameMs) {
+          this.fpsMaxFrameMs = wallDtMs;
+        }
+      }
+      if (this.fpsAccumSec >= 0.5) {
+        const avgFrameMs = (this.fpsAccumSec * 1000) / this.fpsFrames;
+        const fps = Math.round(this.fpsFrames / this.fpsAccumSec);
+        const minFps = Math.max(1, Math.round(1000 / Math.max(1, this.fpsMaxFrameMs)));
+        this.callbacksRef.current.onStatsUpdate({
+          fps,
+          frameTimeMs: Number(avgFrameMs.toFixed(1)),
+          minFps,
+          drawCalls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          lodHigh: npcHigh + this.customers.lodSummary.high,
+          lodMed: npcMed + this.customers.lodSummary.med,
+          lodLow: npcLow + this.customers.lodSummary.low,
+          shelfPropsVisible: this.world.areShelfPropsVisible(),
+          bakedSourceMeshes: this.world.bakeStats.sourceMeshes,
+          bakedBatches: this.world.bakeStats.bakedBatches,
+        });
+        this.fpsAccumSec = 0;
+        this.fpsFrames = 0;
+        this.fpsMaxFrameMs = 0;
+      }
+    }
+  }
+
+  private render(): void {
+    // 1. Planar reflection pass (skipped if Graphics=Low or river out of view)
+    this.water.renderReflection(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.graphicsQuality === 'high',
+      this.elapsed
+    );
+    // 2. Main scene pass
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopLoop();
+    this.resizeObserver.disconnect();
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('pointerenter', this.onPointerEnter);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+
+    stopAmbience();
+    this.customers.dispose();
+    this.playerRig.dispose();
+    this.villagerRig.dispose();
+    for (const npc of this.villagerNpcs) {
+      npc.rig.dispose();
+      npc.shadow.dispose();
+    }
+    this.weatherFx.dispose();
+    this.water.dispose();
+    this.world.dispose();
+    disposeCachedHullMaterials();
+    this.materials.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

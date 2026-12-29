@@ -1,0 +1,6 @@
+{
+  "name": "River Market",
+  "description": "A calm 3D Indonesian floating river market shop game with warehouse inventory, suppliers, boat POS, and real-time customers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

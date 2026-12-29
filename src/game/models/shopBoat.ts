@@ -1,0 +1,525 @@
+import * as THREE from 'three';
+import type { InteractionZone, WorldCollider } from '../../../shared/collision';
+import type { BoatStop } from '../../../shared/types';
+import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from '../geometryMerge';
+import { createSignTexture, type MaterialPalette } from '../textures';
+
+export interface ModelBuild {
+  group: THREE.Group;
+  movingParts: MovingPart[];
+  colliders: WorldCollider[];
+  interactions: InteractionZone[];
+  dispose?: () => void;
+}
+
+export interface ShopBoatBuild extends ModelBuild {
+  setStop: (stop: BoatStop) => void;
+  syncStockVisuals: (boatQuantities: Record<string, number>) => void;
+  setShelfPropsVisible: (visible: boolean) => void;
+  areShelfPropsVisible: () => boolean;
+  setNightGlow: (glow: number, elapsed: number) => void;
+}
+
+/**
+ * Generates stop-aware world-space colliders for the floating minimarket barge
+ * at either the Home Dock (`oz = BOAT_DOCK_Z`) or the Village Stop (`oz = BOAT_VILLAGE_Z`).
+ */
+export function buildShopBoatColliders(ox: number, oz: number, stop: BoatStop): WorldCollider[] {
+  const edgeColliders: WorldCollider[] =
+    stop === 'dock'
+      ? [
+          // River edge along outer back deck (+Z)
+          {
+            id: 'boat_river_edge',
+            label: 'Boat river boarding edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox - 6.9, maxX: ox + 6.9, minZ: oz + 3.72, maxZ: oz + 4.3, minY: 0, maxY: 1.5 },
+          },
+          // Dock edge outside north deck flanks (center [-2.05, +2.05] open onto dock gangplank)
+          {
+            id: 'boat_dock_edge_w',
+            label: 'Boat dock edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox - 6.9, maxX: ox - 2.05, minZ: oz - 3.95, maxZ: oz - 3.62, minY: 0, maxY: 1.5 },
+          },
+          {
+            id: 'boat_dock_edge_e',
+            label: 'Boat dock edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox + 2.05, maxX: ox + 6.9, minZ: oz - 3.95, maxZ: oz - 3.62, minY: 0, maxY: 1.5 },
+          },
+        ]
+      : [
+          // North edge solid water boundary when moored away from home dock
+          {
+            id: 'boat_north_water_edge',
+            label: 'Boat north river edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox - 6.9, maxX: ox + 6.9, minZ: oz - 3.95, maxZ: oz - 3.62, minY: 0, maxY: 1.5 },
+          },
+          // South village-pier edge leaves [-2.05, +2.05] open onto the Village Stopping Point Pier!
+          {
+            id: 'boat_village_edge_w',
+            label: 'Boat village pier edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox - 6.9, maxX: ox - 2.05, minZ: oz + 3.72, maxZ: oz + 4.3, minY: 0, maxY: 1.5 },
+          },
+          {
+            id: 'boat_village_edge_e',
+            label: 'Boat village pier edge',
+            solid: true,
+            tag: 'water',
+            shape: { kind: 'aabb', minX: ox + 2.05, maxX: ox + 6.9, minZ: oz + 3.72, maxZ: oz + 4.3, minY: 0, maxY: 1.5 },
+          },
+        ];
+
+  return [
+    // Exterior boat rails / edges (stop falling in river)
+    { id: 'boat_west_wall', label: 'Minimarket west wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox - 6.85, maxX: ox - 5.95, minZ: oz - 3.9, maxZ: oz + 3.9, minY: 0, maxY: 2.8 } },
+    { id: 'boat_east_wall', label: 'Minimarket east wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox + 5.95, maxX: ox + 6.85, minZ: oz - 3.9, maxZ: oz + 3.9, minY: 0, maxY: 2.8 } },
+    // North (dock-side) walls flanking doorway [-1.8, 1.8]
+    { id: 'boat_nw_wall', label: 'Minimarket front wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox - 6.2, maxX: ox - 1.82, minZ: oz - 3.2, maxZ: oz - 2.82, minY: 0, maxY: 2.8 } },
+    { id: 'boat_ne_wall', label: 'Minimarket front wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox + 1.82, maxX: ox + 6.2, minZ: oz - 3.2, maxZ: oz - 2.82, minY: 0, maxY: 2.8 } },
+    { id: 'boat_door_dock_col', label: 'Minimarket dock double door', solid: true, doorId: 'boat_doors', tag: 'door', shape: { kind: 'aabb', minX: ox - 1.85, maxX: ox + 1.85, minZ: oz - 3.12, maxZ: oz - 2.88, minY: 0, maxY: 2.8 } },
+    // South (river/village-side) walls flanking doorway [-1.8, 1.8]
+    { id: 'boat_sw_wall', label: 'Minimarket river wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox - 6.2, maxX: ox - 1.82, minZ: oz + 2.52, maxZ: oz + 2.9, minY: 0, maxY: 2.8 } },
+    { id: 'boat_se_wall', label: 'Minimarket river wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox + 1.82, maxX: ox + 6.2, minZ: oz + 2.52, maxZ: oz + 2.9, minY: 0, maxY: 2.8 } },
+    { id: 'boat_door_river_col', label: 'Minimarket river double door', solid: true, doorId: 'boat_doors', tag: 'door', shape: { kind: 'aabb', minX: ox - 1.85, maxX: ox + 1.85, minZ: oz + 2.58, maxZ: oz + 2.82, minY: 0, maxY: 2.8 } },
+    ...edgeColliders,
+    // Interior shelves & fixtures
+    { id: 'boat_checkout', label: 'Checkout counter', solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox + 2.3, maxX: ox + 4.6, minZ: oz - 1.62, maxZ: oz - 0.88, minY: 0, maxY: 1.4 } },
+    { id: 'boat_gondola_1', label: 'Shopping aisle shelf', solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox - 3.28, maxX: ox - 2.42, minZ: oz - 1.45, maxZ: oz + 1.05, minY: 0, maxY: 2.0 } },
+    { id: 'boat_gondola_2', label: 'Shopping aisle shelf', solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox + 0.22, maxX: ox + 1.08, minZ: oz - 1.45, maxZ: oz + 1.05, minY: 0, maxY: 2.0 } },
+    { id: 'boat_produce', label: 'Produce crates', solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox - 6.02, maxX: ox - 5.02, minZ: oz - 2.05, maxZ: oz + 1.65, minY: 0, maxY: 1.5 } },
+    { id: 'boat_chiller', label: 'Cold chiller & freezer', solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox + 5.08, maxX: ox + 6.02, minZ: oz + 0.06, maxZ: oz + 2.52, minY: 0, maxY: 2.2 } },
+    { id: 'boat_basket_stack', label: 'Shopping basket stack', solid: true, tag: 'prop', shape: { kind: 'aabb', minX: ox - 2.92, maxX: ox - 2.28, minZ: oz + 1.94, maxZ: oz + 2.48, minY: 0, maxY: 1.1 } },
+    { id: 'boat_helm', label: "Captain's helm", solid: true, tag: 'furniture', shape: { kind: 'aabb', minX: ox - 4.42, maxX: ox - 3.78, minZ: oz - 2.65, maxZ: oz - 2.05, minY: 0, maxY: 1.7 } },
+    ...([-5.6, -2.4, 2.4, 5.6] as number[]).map((bx) => ({
+      id: `boat_bollard_${bx}`,
+      label: 'Mooring bollard',
+      solid: true,
+      tag: 'prop' as const,
+      shape: { kind: 'aabb' as const, minX: ox + bx - 0.16, maxX: ox + bx + 0.16, minZ: oz + 3.52, maxZ: oz + 3.84, minY: 0, maxY: 1.0 },
+    })),
+  ];
+}
+
+export function buildShopBoatInteractions(ox: number, oz: number, stop: BoatStop): InteractionZone[] {
+  return [
+    {
+      id: 'zone_pos',
+      label: 'Checkout POS Register',
+      hint: 'Serve shoppers inside the minimarket',
+      cx: ox + 3.45,
+      cz: oz - 1.25,
+      radius: 2.75,
+      action: 'pos',
+    },
+    {
+      id: 'zone_helm_sail',
+      label: stop === 'dock' ? 'Sail to Village Stop' : 'Sail Back to Home Dock',
+      hint:
+        stop === 'dock'
+          ? 'Motor across river for kids & village families (+10m)'
+          : 'Return across river to home dock & warehouse (+10m)',
+      cx: ox - 4.1,
+      cz: oz - 2.35,
+      radius: 2.3,
+      action: 'sail',
+    },
+    {
+      id: 'zone_boat_door_dock',
+      label: 'Minimarket Doors',
+      hint: 'Open or close shop doors',
+      cx: ox,
+      cz: oz - 3.0,
+      radius: 1.9,
+      action: 'door',
+      doorId: 'boat_doors',
+    },
+    {
+      id: 'zone_boat_door_river',
+      label: stop === 'village' ? 'Village Pier Doors' : 'Minimarket River Doors',
+      hint: 'Open or close river doors',
+      cx: ox,
+      cz: oz + 2.7,
+      radius: 1.9,
+      action: 'door',
+      doorId: 'boat_doors',
+    },
+  ];
+}
+
+/**
+ * Spacious walk-in floating minimarket barge ("MINIMARKET APUNG").
+ * Centered at (ox, oy, oz) -> local Y deck floor top sits at world y = 0.15
+ * so players and customers walk seamlessly aboard at either Home Dock or Village Stop.
+ */
+export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2): ShopBoatBuild {
+  const group = new THREE.Group();
+  group.name = 'shop_boat';
+  group.position.set(ox, oy, oz);
+
+  const staticParts: StaticPartSpec[] = [
+    // Heavy double-wide barge hull & flared bow/stern
+    { name: 'hull_bottom', geometry: createBox(13.6, 0.52, 7.6), material: mat.boatHull, position: [0, 0.0, 0] },
+    { name: 'hull_trim_w', geometry: createBox(0.35, 0.62, 7.8), material: mat.teakDark, position: [-6.95, 0.16, 0] },
+    { name: 'hull_trim_e', geometry: createBox(0.35, 0.62, 7.8), material: mat.teakDark, position: [6.95, 0.16, 0] },
+    { name: 'hull_bow_w', geometry: createBox(1.1, 0.58, 6.8), material: mat.boatHull, position: [-7.35, 0.14, 0], rotation: [0, 0, -0.22] },
+    { name: 'hull_bow_e', geometry: createBox(1.1, 0.58, 6.8), material: mat.boatHull, position: [7.35, 0.14, 0], rotation: [0, 0, 0.22] },
+    // Rubber bumper fenders along river boarding edge (+Z)
+    { name: 'fender_1', geometry: createBox(1.2, 0.24, 0.22), material: mat.tireRubber, position: [-4.6, 0.18, 3.88] },
+    { name: 'fender_2', geometry: createBox(1.2, 0.24, 0.22), material: mat.tireRubber, position: [-2.0, 0.18, 3.88] },
+    { name: 'fender_3', geometry: createBox(1.2, 0.24, 0.22), material: mat.tireRubber, position: [2.0, 0.18, 3.88] },
+    { name: 'fender_4', geometry: createBox(1.2, 0.24, 0.22), material: mat.tireRubber, position: [4.6, 0.18, 3.88] },
+
+    // Exterior timber boardwalk deck (porch + river boarding landing)
+    { name: 'deck_outer', geometry: createBox(13.8, 0.14, 7.8), material: mat.teakMid, position: [0, 0.43, 0] },
+    // Crisp interior tiled minimarket floor (slightly proud of outer deck)
+    { name: 'floor_tiles', geometry: createBox(12.2, 0.06, 5.7), material: mat.tileFloor, position: [0, 0.51, -0.15] },
+
+    // Mooring bollards along river edge so paddle boats tie up cleanly
+    { name: 'bollard_w1', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [-5.6, 0.72, 3.68] },
+    { name: 'bollard_w2', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [-2.4, 0.72, 3.68] },
+    { name: 'bollard_e1', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [2.4, 0.72, 3.68] },
+    { name: 'bollard_e2', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [5.6, 0.72, 3.68] },
+
+    // Outer deck safety railings (leaving wide openings at dock gangplank & village boarding deck)
+    { name: 'rail_w', geometry: createBox(0.14, 0.78, 7.4), material: mat.teakDark, position: [-6.75, 0.88, 0] },
+    { name: 'rail_e', geometry: createBox(0.14, 0.78, 7.4), material: mat.teakDark, position: [6.75, 0.88, 0] },
+    { name: 'rail_nw', geometry: createBox(4.6, 0.78, 0.14), material: mat.teakDark, position: [-4.45, 0.88, -3.76] },
+    { name: 'rail_ne', geometry: createBox(4.6, 0.78, 0.14), material: mat.teakDark, position: [4.45, 0.88, -3.76] },
+
+    // Low wainscot cabin walls + bright panoramic storefront framing (keeps interior open & airy!)
+    { name: 'wall_w_low', geometry: createBox(0.22, 1.05, 5.75), material: mat.plasterWarm, position: [-6.15, 1.02, -0.15] },
+    { name: 'wall_w_top', geometry: createBox(0.22, 0.42, 5.75), material: mat.awningGreen, position: [-6.15, 3.4, -0.15] },
+    { name: 'wall_e_low', geometry: createBox(0.22, 1.05, 5.75), material: mat.plasterWarm, position: [6.15, 1.02, -0.15] },
+    { name: 'wall_e_top', geometry: createBox(0.22, 0.42, 5.75), material: mat.awningGreen, position: [6.15, 3.4, -0.15] },
+    { name: 'wall_nw_low', geometry: createBox(4.3, 1.05, 0.22), material: mat.plasterWarm, position: [-4.0, 1.02, -3.0] },
+    { name: 'wall_nw_top', geometry: createBox(4.3, 0.42, 0.22), material: mat.awningGreen, position: [-4.0, 3.4, -3.0] },
+    { name: 'wall_ne_low', geometry: createBox(4.3, 1.05, 0.22), material: mat.plasterWarm, position: [4.0, 1.02, -3.0] },
+    { name: 'wall_ne_top', geometry: createBox(4.3, 0.42, 0.22), material: mat.awningGreen, position: [4.0, 3.4, -3.0] },
+    { name: 'wall_sw_low', geometry: createBox(4.3, 1.05, 0.22), material: mat.plasterWarm, position: [-4.0, 1.02, 2.7] },
+    { name: 'wall_sw_top', geometry: createBox(4.3, 0.42, 0.22), material: mat.awningGreen, position: [-4.0, 3.4, 2.7] },
+    { name: 'wall_se_low', geometry: createBox(4.3, 1.05, 0.22), material: mat.plasterWarm, position: [4.0, 1.02, 2.7] },
+    { name: 'wall_se_top', geometry: createBox(4.3, 0.42, 0.22), material: mat.awningGreen, position: [4.0, 3.4, 2.7] },
+
+    // Structural timber columns around perimeter & wide doorway jambs (proud of walls to prevent z-fighting)
+    ...([-6.15, -1.88, 1.88, 6.15] as number[]).flatMap((px) => [
+      { name: `col_n_${px}`, geometry: createBox(0.26, 3.15, 0.26), material: mat.teakDark, position: [px, 2.08, -3.0] as [number, number, number] },
+      { name: `col_s_${px}`, geometry: createBox(0.26, 3.15, 0.26), material: mat.teakDark, position: [px, 2.08, 2.7] as [number, number, number] },
+    ]),
+
+    // High gabled terracotta roof with wide eaves
+    { name: 'roof_ridge', geometry: createBox(14.5, 0.2, 0.34), material: mat.teakDark, position: [0, 4.72, -0.15] },
+    { name: 'roof_n', geometry: createBox(14.6, 0.14, 4.55), material: mat.terracottaRoof, position: [0, 4.12, -2.25], rotation: [-0.27, 0, 0] },
+    { name: 'roof_s', geometry: createBox(14.6, 0.14, 4.55), material: mat.terracottaRoof, position: [0, 4.12, 1.95], rotation: [0.27, 0, 0] },
+    { name: 'fascia_n', geometry: createBox(14.4, 0.32, 0.12), material: mat.awningGreen, position: [0, 3.45, -4.35] },
+    { name: 'fascia_s', geometry: createBox(14.4, 0.32, 0.12), material: mat.awningGreen, position: [0, 3.45, 4.05] },
+    { name: 'fascia_n_trim', geometry: createBox(14.4, 0.1, 0.14), material: mat.awningAmber, position: [0, 3.26, -4.35] },
+    { name: 'fascia_s_trim', geometry: createBox(14.4, 0.1, 0.14), material: mat.awningAmber, position: [0, 3.26, 4.05] },
+
+    // Warm interior ceiling strip lights
+    { name: 'light_strip_w', geometry: createBox(3.4, 0.08, 0.26), material: mat.lampShade, position: [-2.8, 3.65, -0.15] },
+    { name: 'light_strip_e', geometry: createBox(3.4, 0.08, 0.26), material: mat.lampShade, position: [2.8, 3.65, -0.15] },
+
+    // ─── INTERIOR MINIMARKET FIXTURES (spacious aisles for 4+ customers!) ───
+    // 1. Checkout counter & POS register desk
+    { name: 'checkout_body', geometry: createBox(2.15, 0.94, 0.62), material: mat.teakLight, position: [3.45, 1.01, -1.25] },
+    { name: 'checkout_top', geometry: createBox(2.3, 0.08, 0.74), material: mat.teakDark, position: [3.45, 1.5, -1.25] },
+    { name: 'checkout_stripe', geometry: createBox(2.17, 0.18, 0.65), material: mat.awningGreen, position: [3.45, 0.84, -1.25] },
+    { name: 'pos_monitor', geometry: createBox(0.42, 0.34, 0.1), material: mat.freezerMetal, position: [3.05, 1.72, -1.28], rotation: [0, 0.2, 0] },
+    { name: 'pos_stand', geometry: createBox(0.12, 0.18, 0.14), material: mat.teakDark, position: [3.05, 1.58, -1.28] },
+    { name: 'checkout_basket', geometry: createBox(0.45, 0.22, 0.35), material: mat.awningAmber, position: [4.12, 1.65, -1.25] },
+
+    // 2. Captain's Helm Pedestal & Ship Bell in NW corner (walk up & press [E] to sail across river!)
+    { name: 'helm_pedestal', geometry: createBox(0.46, 0.92, 0.42), material: mat.teakDark, position: [-4.1, 1.0, -2.35] },
+    { name: 'helm_cap', geometry: createBox(0.54, 0.08, 0.5), material: mat.awningAmber, position: [-4.1, 1.48, -2.35] },
+    { name: 'helm_bell', geometry: createBox(0.22, 0.22, 0.22), material: mat.lampShade, position: [-3.72, 1.58, -2.35] },
+
+    // 3. Gondola Aisle 1 (West-center double-sided shelf)
+    { name: 'gondola_1_base', geometry: createBox(0.72, 0.18, 2.45), material: mat.teakDark, position: [-2.85, 0.63, -0.2] },
+    { name: 'gondola_1_back', geometry: createBox(0.08, 1.48, 2.42), material: mat.shelfMetal, position: [-2.85, 1.38, -0.2] },
+    { name: 'gondola_1_s1', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [-2.85, 1.05, -0.2] },
+    { name: 'gondola_1_s2', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [-2.85, 1.48, -0.2] },
+    { name: 'gondola_1_s3', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [-2.85, 1.9, -0.2] },
+
+    // 4. Gondola Aisle 2 (Center-east double-sided shelf)
+    { name: 'gondola_2_base', geometry: createBox(0.72, 0.18, 2.45), material: mat.teakDark, position: [0.65, 0.63, -0.2] },
+    { name: 'gondola_2_back', geometry: createBox(0.08, 1.48, 2.42), material: mat.shelfMetal, position: [0.65, 1.38, -0.2] },
+    { name: 'gondola_2_s1', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [0.65, 1.05, -0.2] },
+    { name: 'gondola_2_s2', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [0.65, 1.48, -0.2] },
+    { name: 'gondola_2_s3', geometry: createBox(0.68, 0.06, 2.4), material: mat.shelfMetal, position: [0.65, 1.9, -0.2] },
+
+    // 5. West wall fresh produce display rack (fruits & veggies)
+    { name: 'produce_rack', geometry: createBox(0.88, 0.78, 3.6), material: mat.teakMid, position: [-5.52, 0.92, -0.2] },
+    { name: 'produce_crate_1', geometry: createBox(0.68, 0.24, 0.76), material: mat.crateWood, position: [-5.52, 1.4, -1.35] },
+    { name: 'produce_crate_2', geometry: createBox(0.68, 0.24, 0.76), material: mat.crateWood, position: [-5.52, 1.4, -0.45] },
+    { name: 'produce_crate_3', geometry: createBox(0.68, 0.24, 0.76), material: mat.crateWood, position: [-5.52, 1.4, 0.45] },
+    { name: 'produce_crate_4', geometry: createBox(0.68, 0.24, 0.76), material: mat.crateWood, position: [-5.52, 1.4, 1.35] },
+
+    // 6. East wall refrigerated drinks chiller & boat ice cream chest freezer
+    { name: 'chiller_body', geometry: createBox(0.82, 2.15, 1.45), material: mat.freezerMetal, position: [5.56, 1.62, 0.82] },
+    { name: 'chiller_glass', geometry: createBox(0.08, 1.65, 1.24), material: mat.chillerGlass, position: [5.12, 1.68, 0.82] },
+    { name: 'cooler_chest', geometry: createBox(0.88, 0.86, 0.9), material: mat.freezerMetal, position: [5.53, 0.96, 2.04] },
+
+    // 7. Neat stack of shopping baskets inside south river doorway
+    { name: 'basket_stack_s', geometry: createBox(0.55, 0.52, 0.45), material: mat.awningRed, position: [-2.6, 0.8, 2.2] },
+  ];
+
+  // Toggleable gangplanks (North bridges Home Dock; South bridges Halte Desa Village Pier)
+  const gangplankGeo = createBox(4.0, 0.12, 1.5);
+  const gangplankDock = new THREE.Mesh(gangplankGeo, mat.teakLight);
+  gangplankDock.name = 'gangplank_dock';
+  gangplankDock.position.set(0, 0.45, -4.35);
+  group.add(gangplankDock);
+
+  const gangplankVillage = new THREE.Mesh(gangplankGeo, mat.teakLight);
+  gangplankVillage.name = 'gangplank_village';
+  gangplankVillage.position.set(0, 0.45, 4.15);
+  gangplankVillage.visible = false;
+  group.add(gangplankVillage);
+
+  // ── LIVE 3D PRODUCT PROPS TIED TO ACTUAL BOAT STOCK ──
+  // Pre-allocated single InstancedMesh per product ID (16 total) placed across produce crates,
+  // twin aisle gondolas, drinks chiller, and ice-cream freezer chest.
+  interface StockPropSpec {
+    productId: string;
+    color: number;
+    boxSize: [number, number, number];
+    slots: Array<[number, number, number]>;
+  }
+  const stockPropSpecs: StockPropSpec[] = [
+    // West produce rack crates
+    { productId: 'pisang', color: 0xe8bd31, boxSize: [0.18, 0.12, 0.22], slots: [[-5.64, 1.56, -1.48], [-5.40, 1.56, -1.48], [-5.64, 1.56, -1.22], [-5.40, 1.56, -1.22], [-5.52, 1.68, -1.35], [-5.52, 1.68, -1.16]] },
+    { productId: 'jeruk', color: 0xdd7422, boxSize: [0.16, 0.14, 0.16], slots: [[-5.64, 1.56, -0.58], [-5.40, 1.56, -0.58], [-5.64, 1.56, -0.32], [-5.40, 1.56, -0.32], [-5.52, 1.69, -0.45], [-5.52, 1.69, -0.26]] },
+    { productId: 'kangkung', color: 0x3f8f47, boxSize: [0.22, 0.13, 0.18], slots: [[-5.64, 1.56, 0.32], [-5.40, 1.56, 0.32], [-5.64, 1.56, 0.58], [-5.40, 1.56, 0.58], [-5.52, 1.68, 0.45], [-5.52, 1.68, 0.62]] },
+    { productId: 'cabai', color: 0xcf3e2e, boxSize: [0.16, 0.12, 0.18], slots: [[-5.64, 1.56, 1.22], [-5.40, 1.56, 1.22], [-5.64, 1.56, 1.48], [-5.40, 1.56, 1.48], [-5.52, 1.68, 1.35], [-5.52, 1.68, 1.52]] },
+
+    // Gondola 1 (x = -2.85, lower y=1.18, mid y=1.62, top y=2.04)
+    { productId: 'beras', color: 0xe6dcc8, boxSize: [0.24, 0.24, 0.34], slots: [[-3.04, 1.20, -1.0], [-3.04, 1.20, -0.52], [-3.04, 1.20, -0.04], [-3.04, 1.20, 0.44], [-3.04, 1.20, 0.90]] },
+    { productId: 'minyak', color: 0xd49d2a, boxSize: [0.2, 0.26, 0.26], slots: [[-2.66, 1.21, -1.0], [-2.66, 1.21, -0.52], [-2.66, 1.21, -0.04], [-2.66, 1.21, 0.44], [-2.66, 1.21, 0.90]] },
+    { productId: 'telur', color: 0xcbb292, boxSize: [0.24, 0.18, 0.32], slots: [[-3.04, 1.60, -1.0], [-3.04, 1.60, -0.52], [-3.04, 1.60, -0.04], [-3.04, 1.60, 0.44], [-3.04, 1.60, 0.90]] },
+    { productId: 'mie', color: 0xcf5c2c, boxSize: [0.2, 0.22, 0.24], slots: [[-2.66, 1.62, -1.05], [-2.66, 1.62, -0.68], [-2.66, 1.62, -0.31], [-2.66, 1.62, 0.06], [-2.66, 1.62, 0.43], [-2.66, 1.62, 0.80], [-2.66, 1.84, -0.68], [-2.66, 1.84, 0.06]] },
+    { productId: 'kerupuk', color: 0xe0c097, boxSize: [0.22, 0.25, 0.28], slots: [[-3.04, 2.05, -1.0], [-3.04, 2.05, -0.52], [-3.04, 2.05, -0.04], [-3.04, 2.05, 0.44], [-3.04, 2.05, 0.90]] },
+    { productId: 'biskuit', color: 0x9c6b3b, boxSize: [0.2, 0.22, 0.26], slots: [[-2.66, 2.04, -1.0], [-2.66, 2.04, -0.52], [-2.66, 2.04, -0.04], [-2.66, 2.04, 0.44], [-2.66, 2.04, 0.90]] },
+
+    // Gondola 2 (x = 0.65)
+    { productId: 'teh_botol', color: 0x7a3f1f, boxSize: [0.16, 0.26, 0.16], slots: [[0.46, 1.21, -1.02], [0.46, 1.21, -0.62], [0.46, 1.21, -0.22], [0.46, 1.21, 0.18], [0.46, 1.21, 0.58], [0.46, 1.21, 0.96]] },
+    { productId: 'air_mineral', color: 0x3e8e9c, boxSize: [0.16, 0.26, 0.16], slots: [[0.84, 1.21, -1.02], [0.84, 1.21, -0.62], [0.84, 1.21, -0.22], [0.84, 1.21, 0.18], [0.84, 1.21, 0.58], [0.84, 1.21, 0.96]] },
+    { productId: 'sabun', color: 0x5b8a72, boxSize: [0.2, 0.18, 0.24], slots: [[0.46, 1.60, -0.95], [0.46, 1.60, -0.48], [0.46, 1.60, 0.0], [0.46, 1.60, 0.48], [0.46, 1.60, 0.92]] },
+    { productId: 'detergen', color: 0x3c6e91, boxSize: [0.22, 0.26, 0.26], slots: [[0.84, 1.64, -0.95], [0.84, 1.64, -0.48], [0.84, 1.64, 0.0], [0.84, 1.64, 0.48], [0.84, 1.64, 0.92]] },
+
+    // East glass chiller & chest freezer (cold items)
+    { productId: 'es_kelapa', color: 0x74b7b8, boxSize: [0.18, 0.2, 0.2], slots: [[5.36, 1.38, 0.52], [5.36, 1.38, 0.82], [5.36, 1.38, 1.12], [5.36, 1.78, 0.52], [5.36, 1.78, 0.82], [5.36, 1.78, 1.12]] },
+    { productId: 'es_coklat', color: 0x5a3a29, boxSize: [0.18, 0.2, 0.2], slots: [[5.36, 1.44, 1.84], [5.68, 1.44, 1.84], [5.36, 1.44, 2.20], [5.68, 1.44, 2.20], [5.52, 1.44, 2.02]] },
+  ];
+
+  let shelfPropsVisible = true;
+  const stockMeshes = new Map<string, { im: THREE.InstancedMesh; max: number; shown: number }>();
+  const stockDisposables: Array<{ dispose: () => void }> = [];
+  const slotDummy = new THREE.Object3D();
+  for (const spec of stockPropSpecs) {
+    const geo = new THREE.BoxGeometry(spec.boxSize[0], spec.boxSize[1], spec.boxSize[2]);
+    const pMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.7 });
+    const im = new THREE.InstancedMesh(geo, pMat, spec.slots.length);
+    im.name = `stock_prop_${spec.productId}`;
+    spec.slots.forEach(([x, y, z], idx) => {
+      slotDummy.position.set(x, y, z);
+      slotDummy.updateMatrix();
+      im.setMatrixAt(idx, slotDummy.matrix);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    im.userData.skipReflection = true;
+    group.add(im);
+    stockMeshes.set(spec.productId, { im, max: spec.slots.length, shown: spec.slots.length });
+    stockDisposables.push(geo, pMat);
+  }
+
+  const syncStockVisuals = (boatQuantities: Record<string, number>) => {
+    for (const [productId, entry] of stockMeshes.entries()) {
+      const qty = Math.max(0, Math.floor(boatQuantities[productId] ?? 0));
+      const shown = Math.min(entry.max, qty);
+      entry.shown = shown;
+      entry.im.count = shown;
+      entry.im.visible = shelfPropsVisible && shown > 0;
+    }
+  };
+
+  const setShelfPropsVisible = (visible: boolean) => {
+    if (shelfPropsVisible === visible) return;
+    shelfPropsVisible = visible;
+    for (const entry of stockMeshes.values()) {
+      entry.im.visible = shelfPropsVisible && entry.shown > 0;
+    }
+  };
+
+  const areShelfPropsVisible = () => shelfPropsVisible;
+
+  group.add(buildMergedStaticGroup('shop_boat_static', staticParts, false));
+
+  // Painted bold minimarket signs mounted cleanly outside both eaves
+  const signTex = createSignTexture('MINIMARKET APUNG', 'FLOATING GROCERIES · FRESH DAILY', '#1b5c58', '#faf7f2', '#e0a943');
+  const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.56 });
+  const signGeo = createBox(5.6, 0.92, 0.14);
+
+  const signDock = new THREE.Mesh(signGeo, signMat);
+  signDock.name = 'sign_dock';
+  signDock.position.set(0, 3.62, -4.46);
+  signDock.rotation.y = Math.PI;
+  group.add(signDock);
+
+  const signRiver = new THREE.Mesh(signGeo, signMat);
+  signRiver.name = 'sign_river';
+  signRiver.position.set(0, 3.62, 4.16);
+  group.add(signRiver);
+
+  const movingParts: MovingPart[] = [];
+
+  // Spinning Captain's Ship Wheel on the helm pedestal
+  const helmPivot = new THREE.Group();
+  helmPivot.name = 'captains_helm_wheel';
+  helmPivot.position.set(-4.1, 1.62, -2.35);
+  const wheelRimGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12);
+  const wheelSpokeGeo = createBox(0.66, 0.04, 0.05);
+  const wheelSpoke2Geo = createBox(0.05, 0.04, 0.66);
+  const wheelRim = new THREE.Mesh(wheelRimGeo, mat.teakMid);
+  const spoke1 = new THREE.Mesh(wheelSpokeGeo, mat.teakDark);
+  const spoke2 = new THREE.Mesh(wheelSpoke2Geo, mat.teakDark);
+  helmPivot.add(wheelRim, spoke1, spoke2);
+  group.add(helmPivot);
+  movingParts.push({
+    name: 'helmWheel',
+    pivot: helmPivot,
+    motion: 'spinY',
+    trigger: 'travel',
+    closedValue: 0,
+    openValue: 0,
+    currentValue: 0,
+  });
+
+  // 1. Sliding glass minimarket doors on BOTH north (dock) and south (village/river) entrances
+  const makeDoor = (name: string, closedX: number, openX: number, pz: number) => {
+    const pivot = new THREE.Group();
+    pivot.name = name;
+    pivot.position.set(openX, 1.68, pz);
+    const frame = new THREE.Mesh(createBox(1.82, 2.25, 0.08), mat.teakDark);
+    const glass = new THREE.Mesh(createBox(1.52, 1.88, 0.1), mat.chillerGlass);
+    glass.position.set(0, 0.04, 0);
+    pivot.add(frame, glass);
+    group.add(pivot);
+    movingParts.push({
+      name,
+      pivot,
+      motion: 'slideX',
+      trigger: 'door',
+      doorId: 'boat_doors',
+      closedValue: closedX,
+      openValue: openX,
+      currentValue: openX,
+    });
+  };
+  makeDoor('door_dock_l', -0.9, -2.75, -2.84);
+  makeDoor('door_dock_r', 0.9, 2.75, -2.84);
+  makeDoor('door_river_l', -0.9, -2.75, 2.54);
+  makeDoor('door_river_r', 0.9, 2.75, 2.54);
+
+  // 2. Cash drawer slides out from checkout counter toward cashier
+  const drawerPivot = new THREE.Group();
+  drawerPivot.name = 'cash_drawer_pivot';
+  drawerPivot.position.set(3.45, 1.38, -1.56);
+  const drawerMesh = new THREE.Mesh(createBox(0.56, 0.16, 0.42), mat.teakDark);
+  drawerPivot.add(drawerMesh);
+  group.add(drawerPivot);
+  movingParts.push({
+    name: 'cashDrawer',
+    pivot: drawerPivot,
+    motion: 'slideZ',
+    trigger: 'interact',
+    closedValue: -1.56,
+    openValue: -1.86,
+    currentValue: -1.56,
+  });
+
+  // 3. Four swaying warm lanterns on both porch corners
+  const lanternCoords: [number, number, number][] = [
+    [-5.9, 3.05, -3.55],
+    [5.9, 3.05, -3.55],
+    [-5.9, 3.05, 3.35],
+    [5.9, 3.05, 3.35],
+  ];
+  lanternCoords.forEach((p, idx) => {
+    const lPivot = new THREE.Group();
+    lPivot.name = `lantern_pivot_${idx}`;
+    lPivot.position.set(p[0], p[1], p[2]);
+    const cord = new THREE.Mesh(createBox(0.03, 0.28, 0.03), mat.teakDark);
+    cord.position.set(0, -0.14, 0);
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.3, 8), mat.lanternGlow);
+    bulb.position.set(0, -0.35, 0);
+    lPivot.add(cord, bulb);
+    group.add(lPivot);
+    movingParts.push({
+      name: `lantern_${idx}`,
+      pivot: lPivot,
+      motion: 'swayZ',
+      trigger: 'always',
+      closedValue: 0,
+      openValue: 0.1,
+      currentValue: 0,
+    });
+  });
+
+  // Warm tungsten interior & porch lights (physical units for cozy dusk/night glow)
+  const interiorLight = new THREE.PointLight(0xffcb78, 0, 18, 1.45);
+  interiorLight.position.set(0, 3.25, -0.15);
+  group.add(interiorLight);
+
+  const porchLight = new THREE.PointLight(0xffb457, 0, 14, 1.5);
+  porchLight.position.set(0, 2.88, 3.35);
+  group.add(porchLight);
+
+  const dockPorchLight = new THREE.PointLight(0xffb457, 0, 14, 1.5);
+  dockPorchLight.position.set(0, 2.88, -3.55);
+  group.add(dockPorchLight);
+
+  const setNightGlow = (glow: number, elapsed: number) => {
+    const g = Math.max(0, Math.min(1.25, glow));
+    const flicker = 1 + Math.sin(elapsed * 5.1) * 0.035 + Math.sin(elapsed * 11.3) * 0.015;
+    interiorLight.intensity = g * 20.0;
+    porchLight.intensity = g * 12.0 * flicker;
+    dockPorchLight.intensity = g * 10.5 * flicker;
+  };
+
+  const setStop = (stop: BoatStop) => {
+    gangplankDock.visible = stop === 'dock';
+    gangplankVillage.visible = stop === 'village';
+  };
+  setStop('dock');
+
+  return {
+    group,
+    movingParts,
+    colliders: buildShopBoatColliders(ox, oz, 'dock'),
+    interactions: buildShopBoatInteractions(ox, oz, 'dock'),
+    setStop,
+    syncStockVisuals,
+    setShelfPropsVisible,
+    areShelfPropsVisible,
+    setNightGlow,
+    dispose: () => {
+      gangplankGeo.dispose();
+      wheelRimGeo.dispose();
+      wheelSpokeGeo.dispose();
+      wheelSpoke2Geo.dispose();
+      signTex.dispose();
+      signMat.dispose();
+      signGeo.dispose();
+      stockDisposables.forEach((d) => d.dispose());
+    },
+  };
+}

@@ -1,0 +1,207 @@
+export type ProductCategory =
+  | 'fruit'
+  | 'vegetables'
+  | 'staples'
+  | 'oil'
+  | 'snacks'
+  | 'drinks'
+  | 'ice_cream'
+  | 'household';
+
+export type SupplierId = 'pasar' | 'wholesaler' | 'farmer';
+
+export type SessionId = 'morning' | 'noon' | 'evening';
+
+export type BoatStop = 'dock' | 'village';
+
+export type CustomerKind = 'boat' | 'village_kid' | 'village_family';
+
+export type PlaceId = 'boat' | 'dock' | 'warehouse' | 'house' | 'road' | 'wholesaler' | 'village';
+
+export type PaymentMethod = 'cash' | 'qris';
+
+export type MovementType =
+  | 'purchase'
+  | 'load'
+  | 'unload'
+  | 'sale'
+  | 'void'
+  | 'spoil'
+  | 'adjustment';
+
+export type GraphicsQuality = 'high' | 'low';
+
+export type UpgradeTrack = 'cargo' | 'cooler' | 'engine';
+
+export interface ProductPricing {
+  productId: string;
+  customPrice: number; // Whole Rupiah before promo
+  promoDiscountPct: number; // 0..30 percent off customPrice
+}
+
+export interface ProductDef {
+  id: string;
+  name: string;
+  localName: string;
+  category: ProductCategory;
+  unit: string;
+  sellPrice: number; // Whole Rupiah
+  slots: number; // Cargo slot size per unit
+  shelfLifeDays: number | null; // null = non-perishable
+  needsCold: boolean; // Requires warehouse freezer & boat cooler
+  lowStockThreshold: number;
+  suppliers: Partial<
+    Record<
+      SupplierId,
+      {
+        price: number; // Whole Rupiah per unit
+        packSize: number; // e.g., 1 at pasar/farmer, carton at wholesaler
+        shelfLifeBonusDays?: number; // Local farmer gives freshest goods (+longest shelf life)
+      }
+    >
+  >;
+  color: string;
+}
+
+export interface SupplierDef {
+  id: SupplierId;
+  name: string;
+  subtitle: string;
+  tripMinutes: number; // One-way travel time in game minutes
+  description: string;
+}
+
+export interface StockBatch {
+  id: number;
+  productId: string;
+  location: 'warehouse' | 'boat';
+  quantity: number;
+  unitCost: number; // Whole Rupiah
+  purchasedDay: number;
+  expiryDay: number | null; // Expires at the start of day > expiryDay (usable through expiryDay)
+  supplierId: SupplierId;
+}
+
+export interface LedgerEntry {
+  id: number;
+  day: number;
+  minuteOfDay: number;
+  type: MovementType;
+  productId: string;
+  location: 'warehouse' | 'boat' | 'both';
+  quantityDelta: number;
+  unitCost: number;
+  totalValue: number;
+  refId: string | null;
+  note: string;
+}
+
+export interface SaleItemRecord {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost: number;
+  lineTotal: number;
+  batchAllocations: Array<{ batchId: number; quantity: number; unitCost: number; expiryDay: number | null }>;
+}
+
+export interface SaleRecord {
+  id: number;
+  receiptNo: string;
+  day: number;
+  minuteOfDay: number;
+  paymentMethod: PaymentMethod;
+  total: number;
+  cashTendered: number;
+  changeAmount: number;
+  cogs: number;
+  status: 'completed' | 'voided';
+  voidedAtMinute: number | null;
+  voidedDay: number | null;
+  items: SaleItemRecord[];
+}
+
+export interface DailyReport {
+  day: number;
+  revenue: number;
+  cogs: number;
+  grossProfit: number;
+  spoilageCost: number;
+  spoilageUnits: number;
+  salesCount: number;
+  voidedCount: number;
+  purchasesTotal: number;
+  writeOffCost: number;
+  spoiledBreakdown: Array<{ productId: string; name: string; quantity: number; cost: number }>;
+}
+
+export interface PlayerPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  viewMode: 'first' | 'third';
+  area: PlaceId;
+}
+
+export interface ActiveCustomerData {
+  id: string;
+  name: string;
+  outfitColor: string;
+  hatColor: string;
+  shirtColor: string;
+  skinColor: string;
+  items: Array<{ productId: string; quantity: number }>;
+  patience: number; // 0..1
+  maxPatienceSeconds: number;
+  customerKind?: CustomerKind;
+  orderTag?: string;
+}
+
+export interface ProjectedCustomerOrder {
+  customer: ActiveCustomerData;
+  screenX: number; // 0..1 normalized viewport X
+  screenY: number; // 0..1 normalized viewport Y
+  distance: number;
+  focused: boolean;
+}
+
+export interface GameStateSnapshot {
+  day: number; // Starts at 1 (Monday)
+  minuteOfDay: number; // 0..1440 (360 = 06:00)
+  cash: number; // Whole Rupiah
+  reputation: number; // 0..100
+  graphicsQuality: GraphicsQuality;
+  warehouseFreezerCap: number;
+  boatCargoCap: number;
+  boatCoolerCap: number;
+  cargoTier: number;
+  coolerTier: number;
+  engineTier: number;
+  pricing: Record<string, ProductPricing>;
+  pose: PlayerPose;
+  batches: StockBatch[];
+  sales: SaleRecord[];
+  ledger: LedgerEntry[];
+  todayReport: DailyReport;
+  pastReports: DailyReport[];
+  lowStockProductIds: string[];
+  shopOpen: boolean;
+  currentSession: SessionId | null;
+  boatStop: BoatStop;
+}
+
+export interface CustomerResolveResult {
+  cash?: number;
+  reputation: number;
+  delta: number;
+}
+
+export interface TravelResult {
+  day: number;
+  minuteOfDay: number;
+  tripMinutes: number;
+  arrivedAt: SupplierId;
+}
