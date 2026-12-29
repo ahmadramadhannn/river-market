@@ -45,99 +45,9 @@ export interface WorldBuild {
   dispose: () => void;
 }
 
-interface BlockBox {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  minZ: number;
-  maxZ: number;
-}
-
-function segmentHitsBox(
-  cx: number,
-  cy: number,
-  cz: number,
-  px: number,
-  py: number,
-  pz: number,
-  box: BlockBox
-): boolean {
-  let tMin = 0.0005;
-  let tMax = 0.9995;
-  const dx = px - cx;
-  const dy = py - cy;
-  const dz = pz - cz;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (cx < box.minX || cx > box.maxX) return false;
-  } else {
-    let t1 = (box.minX - cx) / dx;
-    let t2 = (box.maxX - cx) / dx;
-    if (t1 > t2) [t1, t2] = [t2, t1];
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-  if (Math.abs(dy) < 1e-8) {
-    if (cy < box.minY || cy > box.maxY) return false;
-  } else {
-    let t1 = (box.minY - cy) / dy;
-    let t2 = (box.maxY - cy) / dy;
-    if (t1 > t2) [t1, t2] = [t2, t1];
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-  if (Math.abs(dz) < 1e-8) {
-    if (cz < box.minZ || cz > box.maxZ) return false;
-  } else {
-    let t1 = (box.minZ - cz) / dz;
-    let t2 = (box.maxZ - cz) / dz;
-    if (t1 > t2) [t1, t2] = [t2, t1];
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-  return true;
-}
-
-// Minimarket interior bounds/blocks in boat-local coordinates (walls, roof, posts)
+// Minimarket interior bounds in boat-local coordinates
 const BOAT_INTERIOR_LOCAL_MIN = new THREE.Vector3(-6.15, 0.46, -3.0);
 const BOAT_INTERIOR_LOCAL_MAX = new THREE.Vector3(6.15, 3.7, 2.7);
-
-const BOAT_INTERIOR_BLOCKER_LOCALS: BlockBox[] = (() => {
-  const boxes: BlockBox[] = [
-    { minX: -6.26, maxX: -6.04, minY: 0.495, maxY: 1.545, minZ: -3.025, maxZ: 2.725 },
-    { minX: 6.04, maxX: 6.26, minY: 0.495, maxY: 1.545, minZ: -3.025, maxZ: 2.725 },
-    { minX: -6.15, maxX: -1.85, minY: 0.495, maxY: 1.545, minZ: -3.11, maxZ: -2.89 },
-    { minX: 1.85, maxX: 6.15, minY: 0.495, maxY: 1.545, minZ: -3.11, maxZ: -2.89 },
-    { minX: -6.15, maxX: -1.85, minY: 0.495, maxY: 1.545, minZ: 2.59, maxZ: 2.81 },
-    { minX: 1.85, maxX: 6.15, minY: 0.495, maxY: 1.545, minZ: 2.59, maxZ: 2.81 },
-    { minX: -6.26, maxX: -6.04, minY: 3.19, maxY: 3.61, minZ: -3.025, maxZ: 2.725 },
-    { minX: 6.04, maxX: 6.26, minY: 3.19, maxY: 3.61, minZ: -3.025, maxZ: 2.725 },
-    { minX: -6.15, maxX: -1.85, minY: 3.19, maxY: 3.61, minZ: -3.11, maxZ: -2.89 },
-    { minX: 1.85, maxX: 6.15, minY: 3.19, maxY: 3.61, minZ: -3.11, maxZ: -2.89 },
-    { minX: -6.15, maxX: -1.85, minY: 3.19, maxY: 3.61, minZ: 2.59, maxZ: 2.81 },
-    { minX: 1.85, maxX: 6.15, minY: 3.19, maxY: 3.61, minZ: 2.59, maxZ: 2.81 },
-    { minX: -7.3, maxX: 7.3, minY: 3.42, maxY: 4.82, minZ: -4.42, maxZ: 4.22 },
-  ];
-  for (const px of [-6.15, -1.88, 1.88, 6.15]) {
-    for (const pz of [-3.0, 2.7]) {
-      boxes.push({ minX: px - 0.13, maxX: px + 0.13, minY: 0.505, maxY: 3.655, minZ: pz - 0.13, maxZ: pz + 0.13 });
-    }
-  }
-  return boxes;
-})();
-
-const BOAT_INTERIOR_SAMPLES: Array<[number, number, number]> = (() => {
-  const xs = [0, -1.35, 1.35, -2.7, 2.7, -4.05, 4.05, -5.4, 5.4];
-  const ys = [1.9, 2.5, 1.4, 3.1, 0.85];
-  const zs = [-0.2, -1.4, 1.0, -2.4, 2.1];
-  const pts: Array<[number, number, number]> = [];
-  for (const x of xs) for (const y of ys) for (const z of zs) pts.push([x, y, z]);
-  return pts;
-})();
 
 export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   const root = new THREE.Group();
@@ -453,60 +363,13 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   // Freeze static foliage parent transform
   freezeStaticObject(foliage.group);
 
-  // Interior visibility: show unless outside frustum OR every interior sample is occluded by
-  // world buildings or the barge's own walls/roof/columns.
-  const worldBlockers: BlockBox[] = worldOccluders.map((o) => ({
-    minX: o.minX,
-    maxX: o.maxX,
-    minY: o.minY,
-    maxY: o.maxY,
-    minZ: o.minZ,
-    maxZ: o.maxZ,
-  }));
-  const boatBlockersWorld: BlockBox[] = BOAT_INTERIOR_BLOCKER_LOCALS.map((b) => ({ ...b }));
+  // Interior visibility: hidden only when the camera is outside the barge and the interior's
+  // world-space bounds are completely outside the view frustum. Never distance-culled, and no
+  // conservative occlusion test that could hide fixtures still visible through doors/windows.
   const invBoatMatrix = new THREE.Matrix4();
   const camLocal = new THREE.Vector3();
-  const tmpWorld = new THREE.Vector3();
+  const interiorCorner = new THREE.Vector3();
   const interiorWorldBox = new THREE.Box3();
-
-  const transformLocalBox = (matrix: THREE.Matrix4, box: BlockBox, out: BlockBox): void => {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (let i = 0; i < 8; i++) {
-      tmpWorld.set(
-        i & 1 ? box.maxX : box.minX,
-        i & 2 ? box.maxY : box.minY,
-        i & 4 ? box.maxZ : box.minZ
-      );
-      tmpWorld.applyMatrix4(matrix);
-      if (tmpWorld.x < minX) minX = tmpWorld.x;
-      if (tmpWorld.x > maxX) maxX = tmpWorld.x;
-      if (tmpWorld.y < minY) minY = tmpWorld.y;
-      if (tmpWorld.y > maxY) maxY = tmpWorld.y;
-      if (tmpWorld.z < minZ) minZ = tmpWorld.z;
-      if (tmpWorld.z > maxZ) maxZ = tmpWorld.z;
-    }
-    out.minX = minX;
-    out.maxX = maxX;
-    out.minY = minY;
-    out.maxY = maxY;
-    out.minZ = minZ;
-    out.maxZ = maxZ;
-  };
-
-  const interiorLocalBox: BlockBox = {
-    minX: BOAT_INTERIOR_LOCAL_MIN.x,
-    maxX: BOAT_INTERIOR_LOCAL_MAX.x,
-    minY: BOAT_INTERIOR_LOCAL_MIN.y,
-    maxY: BOAT_INTERIOR_LOCAL_MAX.y,
-    minZ: BOAT_INTERIOR_LOCAL_MIN.z,
-    maxZ: BOAT_INTERIOR_LOCAL_MAX.z,
-  };
-  const interiorWorldBlock: BlockBox = { ...interiorLocalBox };
 
   const isBoatInteriorVisible = (camera: THREE.Camera, frustum: THREE.Frustum): boolean => {
     const group = shopBoat.group;
@@ -526,40 +389,18 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       return true;
     }
 
-    transformLocalBox(matrix, interiorLocalBox, interiorWorldBlock);
-    interiorWorldBox.min.set(interiorWorldBlock.minX, interiorWorldBlock.minY, interiorWorldBlock.minZ);
-    interiorWorldBox.max.set(interiorWorldBlock.maxX, interiorWorldBlock.maxY, interiorWorldBlock.maxZ);
-    if (!frustum.intersectsBox(interiorWorldBox)) return false;
-
-    for (let i = 0; i < BOAT_INTERIOR_BLOCKER_LOCALS.length; i++) {
-      transformLocalBox(matrix, BOAT_INTERIOR_BLOCKER_LOCALS[i], boatBlockersWorld[i]);
+    interiorWorldBox.makeEmpty();
+    for (let i = 0; i < 8; i++) {
+      interiorCorner
+        .set(
+          i & 1 ? BOAT_INTERIOR_LOCAL_MAX.x : BOAT_INTERIOR_LOCAL_MIN.x,
+          i & 2 ? BOAT_INTERIOR_LOCAL_MAX.y : BOAT_INTERIOR_LOCAL_MIN.y,
+          i & 4 ? BOAT_INTERIOR_LOCAL_MAX.z : BOAT_INTERIOR_LOCAL_MIN.z
+        )
+        .applyMatrix4(matrix);
+      interiorWorldBox.expandByPoint(interiorCorner);
     }
-
-    const cx = camera.position.x;
-    const cy = camera.position.y;
-    const cz = camera.position.z;
-    for (let i = 0; i < BOAT_INTERIOR_SAMPLES.length; i++) {
-      const s = BOAT_INTERIOR_SAMPLES[i];
-      tmpWorld.set(s[0], s[1], s[2]).applyMatrix4(matrix);
-      if (!frustum.containsPoint(tmpWorld)) continue;
-      let blocked = false;
-      for (let b = 0; b < worldBlockers.length; b++) {
-        if (segmentHitsBox(cx, cy, cz, tmpWorld.x, tmpWorld.y, tmpWorld.z, worldBlockers[b])) {
-          blocked = true;
-          break;
-        }
-      }
-      if (!blocked) {
-        for (let b = 0; b < boatBlockersWorld.length; b++) {
-          if (segmentHitsBox(cx, cy, cz, tmpWorld.x, tmpWorld.y, tmpWorld.z, boatBlockersWorld[b])) {
-            blocked = true;
-            break;
-          }
-        }
-      }
-      if (!blocked) return true;
-    }
-    return false;
+    return frustum.intersectsBox(interiorWorldBox);
   };
 
   const updateLod = (
