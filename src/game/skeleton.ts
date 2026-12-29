@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export type CharacterAnimState =
   | 'idle'
@@ -59,6 +60,33 @@ const sharedSkinMat = new THREE.MeshStandardMaterial({
   roughness: 0.78,
   metalness: 0.02,
 });
+
+// Shared merged paddle geometry & material (replaces 2 separate meshes + material per boat customer)
+let sharedPaddleGeo: THREE.BufferGeometry | null = null;
+const sharedPaddleMat = new THREE.MeshStandardMaterial({ color: 0x7a4f28, roughness: 0.85 });
+const sharedParcelGeo = new THREE.BoxGeometry(0.24, 0.18, 0.2);
+const sharedParcelMats = new Map<string, THREE.MeshStandardMaterial>();
+
+function getSharedPaddleGeometry(): THREE.BufferGeometry {
+  if (!sharedPaddleGeo) {
+    const shaft = new THREE.CylinderGeometry(0.024, 0.024, 1.45, 6).toNonIndexed();
+    const blade = new THREE.BoxGeometry(0.14, 0.34, 0.02).toNonIndexed();
+    blade.translate(0, -0.78, 0);
+    sharedPaddleGeo = mergeGeometries([shaft, blade], false)!;
+    shaft.dispose();
+    blade.dispose();
+  }
+  return sharedPaddleGeo;
+}
+
+function getSharedParcelMaterial(color: string): THREE.MeshStandardMaterial {
+  let mat = sharedParcelMats.get(color);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+    sharedParcelMats.set(color, mat);
+  }
+  return mat;
+}
 
 function appendColoredPart(
   arrays: {
@@ -255,6 +283,32 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
     appendColoredPart(arrays, new THREE.BoxGeometry(0.32, 0.38, 0.03), 1, '#22736e', 0, 1.02, 0.115);
   }
 
+  // Bake conical woven bamboo hat (caping) directly into SkinnedMesh (bound to head bone #4) -> 0 extra draw calls!
+  if (look.hasCapingHat) {
+    appendColoredPart(
+      arrays,
+      new THREE.ConeGeometry(0.35, 0.17, 10),
+      4,
+      look.hatColor ?? '#d4b472',
+      0,
+      1.86,
+      0
+    );
+  }
+
+  // Bake school backpack directly into SkinnedMesh (bound to spine bone #1) -> 0 extra draw calls!
+  if (look.hasBackpack) {
+    appendColoredPart(
+      arrays,
+      new THREE.BoxGeometry(0.24, 0.28, 0.14),
+      1,
+      look.backpackColor ?? '#d9534f',
+      0,
+      1.2,
+      -0.15
+    );
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(arrays.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(arrays.norm, 3));
@@ -270,36 +324,6 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
   const skeleton = new THREE.Skeleton(boneList);
   skinnedMesh.bind(skeleton);
   skinnedMesh.frustumCulled = true;
-
-  // Optional conical woven bamboo hat (caping) attached to the head bone!
-  const attachments: THREE.Mesh[] = [];
-  if (look.hasCapingHat) {
-    const hatGeo = new THREE.ConeGeometry(0.35, 0.17, 10);
-    const hatMat = new THREE.MeshStandardMaterial({
-      color: look.hatColor ?? '#d4b472',
-      roughness: 0.9,
-      metalness: 0,
-    });
-    const hat = new THREE.Mesh(hatGeo, hatMat);
-    hat.name = 'hat_caping';
-    hat.position.set(0, 0.26, 0);
-    head.add(hat);
-    attachments.push(hat);
-  }
-
-  if (look.hasBackpack) {
-    const packGeo = new THREE.BoxGeometry(0.24, 0.28, 0.14);
-    const packMat = new THREE.MeshStandardMaterial({
-      color: look.backpackColor ?? '#d9534f',
-      roughness: 0.82,
-      metalness: 0,
-    });
-    const pack = new THREE.Mesh(packGeo, packMat);
-    pack.name = 'school_backpack';
-    pack.position.set(0, 0.12, -0.15);
-    spine.add(pack);
-    attachments.push(pack);
-  }
 
   const root = new THREE.Group();
   root.add(skinnedMesh);
@@ -337,26 +361,16 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
     phase: Math.random() * Math.PI * 2,
     blendWeight: 1,
     attachPaddle: () => {
-      const pGeo = new THREE.CylinderGeometry(0.024, 0.024, 1.45, 6);
-      const blade = new THREE.BoxGeometry(0.14, 0.34, 0.02);
-      blade.translate(0, -0.78, 0);
-      const shaftMat = new THREE.MeshStandardMaterial({ color: 0x7a4f28, roughness: 0.85 });
-      const paddle = new THREE.Mesh(pGeo, shaftMat);
-      const bladeMesh = new THREE.Mesh(blade, shaftMat);
-      paddle.add(bladeMesh);
+      const paddle = new THREE.Mesh(getSharedPaddleGeometry(), sharedPaddleMat);
       paddle.position.set(0, -0.05, 0.16);
       paddle.rotation.set(Math.PI * 0.36, 0, 0);
       handR.add(paddle);
-      attachments.push(paddle, bladeMesh);
       return paddle;
     },
     attachGoodsParcel: (color = '#d9b982') => {
-      const g = new THREE.BoxGeometry(0.24, 0.18, 0.2);
-      const m = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
-      const box = new THREE.Mesh(g, m);
+      const box = new THREE.Mesh(sharedParcelGeo, getSharedParcelMaterial(color));
       box.position.set(0, -0.05, 0.14);
       handL.add(box);
-      attachments.push(box);
       return box;
     },
     updateAnimation: (dt: number, state: CharacterAnimState, speedMetersPerSec: number) => {
@@ -466,11 +480,6 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
     dispose: () => {
       geo.dispose();
       skeleton.dispose();
-      attachments.forEach((m) => {
-        m.geometry.dispose();
-        if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
-        else m.material.dispose();
-      });
     },
   };
 

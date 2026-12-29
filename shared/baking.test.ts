@@ -4,6 +4,8 @@ import {
   bakeGroundShadowPixels,
   computeBakedVertexAo,
   computeGroundShadowAlpha,
+  computeAtlasTileRect,
+  isMergeableSolidMatteMaterial,
   type BakedOccluderBox,
   type ShadowCasterBox,
 } from './baking';
@@ -62,3 +64,80 @@ test('bakeGroundShadowPixels outputs properly sized RGBA buffer with transparent
   const centerIdx = (8 * 16 + 8) * 4;
   assert.ok(px[centerIdx + 3] > 0);
 });
+
+test('isMergeableSolidMatteMaterial merges opaque untextured matte PBR materials only', () => {
+  // Plaster, dirt, awnings, concrete, boat hull, tire rubber -> mergeable
+  assert.equal(
+    isMergeableSolidMatteMaterial({
+      hasMap: false,
+      transparent: false,
+      metalness: 0.02,
+      roughness: 0.88,
+      isDoubleSide: false,
+    }),
+    true
+  );
+  // Textured wood/grass/roof -> keep separate for mipmapped tiling
+  assert.equal(
+    isMergeableSolidMatteMaterial({
+      hasMap: true,
+      transparent: false,
+      metalness: 0.02,
+      roughness: 0.85,
+      isDoubleSide: false,
+    }),
+    false
+  );
+  // Glass / transparent -> keep separate
+  assert.equal(
+    isMergeableSolidMatteMaterial({
+      hasMap: false,
+      transparent: true,
+      metalness: 0.0,
+      roughness: 0.9,
+      isDoubleSide: false,
+    }),
+    false
+  );
+  // Chrome / glossy freezer metal -> keep separate
+  assert.equal(
+    isMergeableSolidMatteMaterial({
+      hasMap: false,
+      transparent: false,
+      metalness: 0.35,
+      roughness: 0.28,
+      isDoubleSide: false,
+    }),
+    false
+  );
+  // Double-sided foliage -> keep separate
+  assert.equal(
+    isMergeableSolidMatteMaterial({
+      hasMap: false,
+      transparent: false,
+      metalness: 0.0,
+      roughness: 0.78,
+      isDoubleSide: true,
+    }),
+    false
+  );
+});
+
+test('computeAtlasTileRect computes padded non-overlapping WebGL UV rects', () => {
+  const r0 = computeAtlasTileRect(0, 4, 1024, 16);
+  const r1 = computeAtlasTileRect(1, 4, 1024, 16);
+  const r4 = computeAtlasTileRect(4, 4, 1024, 16);
+
+  assert.equal(r0.cellSize, 256);
+  assert.equal(r0.innerSize, 224);
+  assert.equal(r0.innerX, 16);
+  assert.equal(r0.innerY, 16);
+  assert.ok(Math.abs(r0.span - 224 / 1024) < 1e-6);
+  // Tile 1 sits to the right of Tile 0 with 32px combined gutter
+  assert.ok(r1.u0 > r0.u0 + r0.span);
+  // Tile 4 sits on row 1 (below row 0 in canvas, lower V in flipY=true WebGL UV)
+  assert.ok(r4.v0 < r0.v0);
+  assert.ok(r4.v0 + r4.span < r0.v0);
+});
+
+

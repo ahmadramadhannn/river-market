@@ -13,7 +13,7 @@ import {
 import { getCustomerArrivalIntervalSeconds, getMaxActiveCustomers } from '../../shared/rules';
 import type { ActiveCustomerData, BoatStop, CustomerKind, ProductPricing, ProjectedCustomerOrder } from '../../shared/types';
 import { buildCustomerBoatLod } from './models/customerBoat';
-import { createPlanarShadow, type PlanarShadowDisc } from './planarShadow';
+import type { PlanarShadowBatch, PlanarShadowHandle } from './planarShadow';
 import { createRiggedCharacter, type CharacterAnimState, type RiggedCharacter } from './skeleton';
 import type { MaterialPalette } from './textures';
 
@@ -63,7 +63,7 @@ export interface SimCustomer {
   rig: RiggedCharacter;
   paddleMesh: THREE.Mesh;
   parcelMesh: THREE.Mesh | null;
-  shadow: PlanarShadowDisc;
+  shadow: PlanarShadowHandle;
   lodTier: LodTier;
   animAccum: number;
   // Boat coordinates (river, for 'boat' customers)
@@ -134,6 +134,7 @@ const QUEUE_LOCAL: Array<[number, number]> = [
 export class CustomerManager {
   private readonly mat: MaterialPalette;
   private readonly scene: THREE.Scene;
+  private readonly shadowBatch: PlanarShadowBatch;
   private readonly blockedBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   public readonly customers: SimCustomer[] = [];
   private spawnTimer = 2.0;
@@ -146,10 +147,12 @@ export class CustomerManager {
   constructor(
     scene: THREE.Scene,
     mat: MaterialPalette,
+    shadowBatch: PlanarShadowBatch,
     blockedBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>
   ) {
     this.scene = scene;
     this.mat = mat;
+    this.shadowBatch = shadowBatch;
     this.blockedBoxes = blockedBoxes;
   }
 
@@ -222,7 +225,7 @@ export class CustomerManager {
 
   public clearAll(): void {
     for (const c of this.customers) {
-      this.scene.remove(c.boatGroup, c.rig.root, c.shadow.mesh);
+      this.scene.remove(c.boatGroup, c.rig.root);
       c.rig.dispose();
       c.disposeBoat();
       c.shadow.dispose();
@@ -318,7 +321,7 @@ export class CustomerManager {
       scale: kind === 'village_kid' ? 0.74 : 1,
     });
     const paddleMesh = rig.attachPaddle();
-    const shadow = createPlanarShadow(`shadow_${id}`);
+    const shadow = this.shadowBatch.acquire(`shadow_${id}`);
 
     const [berthOffX, berthOffZ] = MOORING_BERTH_OFFSETS[slotIndex];
     const berthX = berthOffX;
@@ -339,7 +342,7 @@ export class CustomerManager {
         this.scene.add(boatGroup);
       }
       paddleMesh.visible = false;
-      this.scene.add(rig.root, shadow.mesh);
+      this.scene.add(rig.root);
       const startSpot = slotIndex < 2 ? queueSpot : browseA;
       rig.root.position.set(startSpot[0], 0.15, startSpot[1]);
 
@@ -383,7 +386,7 @@ export class CustomerManager {
       boatGroup.position.set(startX, -0.35, startZ);
       rig.root.position.set(0, 0.05, -0.15);
       boatGroup.add(rig.root);
-      this.scene.add(boatGroup, shadow.mesh);
+      this.scene.add(boatGroup);
 
       sc = {
         kind,
@@ -428,7 +431,7 @@ export class CustomerManager {
     } else {
       // Boatless villager walking on foot from opposite-bank stilt houses across Halte Desa pier!
       paddleMesh.visible = false;
-      this.scene.add(rig.root, shadow.mesh);
+      this.scene.add(rig.root);
       rig.root.position.set(homeX, 0.14, homeZ);
 
       sc = {
@@ -797,7 +800,7 @@ export class CustomerManager {
           }
         }
 
-        const showShadow = shouldShowPlanarShadow(distSq, c.shadow.mesh.visible);
+        const showShadow = shouldShowPlanarShadow(distSq, c.shadow.visible);
         if (showShadow) {
           const shadowSize = c.kind === 'village_kid' ? 0.26 : 0.34;
           c.shadow.update(
@@ -825,7 +828,7 @@ export class CustomerManager {
                 }
           );
         } else {
-          c.shadow.mesh.visible = false;
+          c.shadow.visible = false;
         }
       } else {
         const distSq = distanceSq2(camX, camZ, c.boatX, c.boatZ);
@@ -843,7 +846,7 @@ export class CustomerManager {
           }
         }
 
-        const showShadow = shouldShowPlanarShadow(distSq, c.shadow.mesh.visible);
+        const showShadow = shouldShowPlanarShadow(distSq, c.shadow.visible);
         if (showShadow) {
           c.shadow.update(c.boatX, c.boatZ, 0.72, 1.35, sunDirX, sunDirZ, sunElevation, {
             minX: -36,
@@ -853,7 +856,7 @@ export class CustomerManager {
             y: -0.34,
           });
         } else {
-          c.shadow.mesh.visible = false;
+          c.shadow.visible = false;
         }
       }
     }
@@ -865,7 +868,7 @@ export class CustomerManager {
     for (let i = toRemove.length - 1; i >= 0; i--) {
       const idx = toRemove[i];
       const rem = this.customers[idx];
-      this.scene.remove(rem.boatGroup, rem.rig.root, rem.shadow.mesh);
+      this.scene.remove(rem.boatGroup, rem.rig.root);
       rem.rig.dispose();
       rem.disposeBoat();
       rem.shadow.dispose();
@@ -908,7 +911,7 @@ export class CustomerManager {
 
   public dispose(): void {
     for (const c of this.customers) {
-      this.scene.remove(c.boatGroup, c.rig.root, c.shadow.mesh);
+      this.scene.remove(c.boatGroup, c.rig.root);
       c.rig.dispose();
       c.disposeBoat();
       c.shadow.dispose();

@@ -42,7 +42,12 @@ import {
 } from './audio';
 import { CustomerManager } from './customers';
 import { disposeCachedHullMaterials } from './models/customerBoat';
-import { createPlanarShadow, type PlanarShadowDisc, type ShadowSurfaceBounds } from './planarShadow';
+import {
+  createPlanarShadowBatch,
+  type PlanarShadowBatch,
+  type PlanarShadowHandle,
+  type ShadowSurfaceBounds,
+} from './planarShadow';
 import { createRiggedCharacter, type CharacterAnimState, type RiggedCharacter } from './skeleton';
 import { createMaterialPalette } from './textures';
 import { createPlanarWater } from './water';
@@ -122,15 +127,16 @@ export class RiverMarketEngine {
   private readonly water: ReturnType<typeof createPlanarWater>;
   private readonly world: ReturnType<typeof buildRiverWorld>;
   private readonly materials: ReturnType<typeof createMaterialPalette>;
+  private readonly shadowBatch: PlanarShadowBatch;
   private readonly playerRig: RiggedCharacter;
-  private readonly playerShadow: PlanarShadowDisc;
+  private readonly playerShadow: PlanarShadowHandle;
   private readonly villagerRig: RiggedCharacter;
-  private readonly villagerShadow: PlanarShadowDisc;
+  private readonly villagerShadow: PlanarShadowHandle;
   private villagerLodTier: LodTier = 1;
   private villagerAnimAccum = 0;
   private readonly villagerNpcs: Array<{
     rig: RiggedCharacter;
-    shadow: PlanarShadowDisc;
+    shadow: PlanarShadowHandle;
     x: number;
     z: number;
     lodTier: LodTier;
@@ -318,6 +324,10 @@ export class RiverMarketEngine {
     this.weatherFx = createWeatherFx(-0.35);
     this.scene.add(this.weatherFx.group);
 
+    // Single-draw-call InstancedMesh batch for ALL dynamic character & customer-boat planar shadows
+    this.shadowBatch = createPlanarShadowBatch(24);
+    this.scene.add(this.shadowBatch.mesh);
+
     // Rigged player character (hidden in first-person, visible in third-person & title tour)
     this.playerRig = createRiggedCharacter({
       skinColor: '#d29c6e',
@@ -327,8 +337,8 @@ export class RiverMarketEngine {
       hasCapingHat: true,
       isVendor: true,
     });
-    this.playerShadow = createPlanarShadow('player_planar_shadow');
-    this.scene.add(this.playerRig.root, this.playerShadow.mesh);
+    this.playerShadow = this.shadowBatch.acquire('player_planar_shadow');
+    this.scene.add(this.playerRig.root);
 
     // Friendly wholesaler attendant standing near the goods lift
     this.villagerRig = createRiggedCharacter({
@@ -339,8 +349,8 @@ export class RiverMarketEngine {
     });
     this.villagerRig.root.position.set(16.6, 0, -2.5);
     this.villagerRig.root.rotation.y = Math.PI * 0.1;
-    this.villagerShadow = createPlanarShadow('villager_planar_shadow');
-    this.scene.add(this.villagerRig.root, this.villagerShadow.mesh);
+    this.villagerShadow = this.shadowBatch.acquire('villager_planar_shadow');
+    this.scene.add(this.villagerRig.root);
 
     // Kampung neighbors standing by the coffee stall, balai gazebo, and east pier
     this.villagerNpcs = this.world.villagerSpots.map((spot, idx) => {
@@ -353,13 +363,18 @@ export class RiverMarketEngine {
       });
       rig.root.position.set(spot.x, 0, spot.z);
       rig.root.rotation.y = spot.yaw;
-      const shadow = createPlanarShadow(`npc_shadow_${idx}`);
-      this.scene.add(rig.root, shadow.mesh);
+      const shadow = this.shadowBatch.acquire(`npc_shadow_${idx}`);
+      this.scene.add(rig.root);
       return { rig, shadow, x: spot.x, z: spot.z, lodTier: 1 as LodTier, animAccum: 0 };
     });
 
     // Customer paddle-boat & walk-in minimarket manager
-    this.customers = new CustomerManager(this.scene, this.materials, this.world.blockedBoatBoxes);
+    this.customers = new CustomerManager(
+      this.scene,
+      this.materials,
+      this.shadowBatch,
+      this.world.blockedBoatBoxes
+    );
     this.customers.reseedForStop(this.boatStop, this.reputation, this.minuteOfDay);
 
     // Build F4 collider debug overlay (hidden by default)
@@ -1290,7 +1305,7 @@ export class RiverMarketEngine {
     if (this.villagerLodTier === 0) npcHigh++;
     else if (this.villagerLodTier === 1) npcMed++;
     else npcLow++;
-    if (shouldShowPlanarShadow(vDistSq, this.villagerShadow.mesh.visible)) {
+    if (shouldShowPlanarShadow(vDistSq, this.villagerShadow.visible)) {
       this.villagerShadow.update(16.6, -2.5, 0.36, 0.36, sdx, sdz, sdy, {
         minX: 12,
         maxX: 24,
@@ -1299,7 +1314,7 @@ export class RiverMarketEngine {
         y: 0.04,
       });
     } else {
-      this.villagerShadow.mesh.visible = false;
+      this.villagerShadow.visible = false;
     }
     if (_frustum.containsPoint(this.villagerRig.root.position)) {
       const interval = getAnimIntervalForTier(this.villagerLodTier);
@@ -1317,7 +1332,7 @@ export class RiverMarketEngine {
       if (npc.lodTier === 0) npcHigh++;
       else if (npc.lodTier === 1) npcMed++;
       else npcLow++;
-      if (shouldShowPlanarShadow(distSq, npc.shadow.mesh.visible)) {
+      if (shouldShowPlanarShadow(distSq, npc.shadow.visible)) {
         npc.shadow.update(npc.x, npc.z, 0.34, 0.34, sdx, sdz, sdy, {
           minX: -32,
           maxX: 36,
@@ -1326,7 +1341,7 @@ export class RiverMarketEngine {
           y: 0.04,
         });
       } else {
-        npc.shadow.mesh.visible = false;
+        npc.shadow.visible = false;
       }
       if (_frustum.containsPoint(npc.rig.root.position)) {
         const interval = getAnimIntervalForTier(npc.lodTier);
@@ -1402,6 +1417,9 @@ export class RiverMarketEngine {
         camZ
       );
     }
+
+    // Flush ALL dynamic planar shadows into 1 single InstancedMesh draw call
+    this.shadowBatch.commit();
 
     // Sync customer list to React UI at ~2 Hz (never 60Hz!)
     this.custSyncAccumSec += dt;
@@ -1494,6 +1512,7 @@ export class RiverMarketEngine {
       npc.shadow.dispose();
     }
     this.weatherFx.dispose();
+    this.shadowBatch.dispose();
     this.water.dispose();
     this.world.dispose();
     disposeCachedHullMaterials();

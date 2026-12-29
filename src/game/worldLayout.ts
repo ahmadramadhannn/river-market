@@ -252,7 +252,9 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     }
   }
 
-  // Merge terrain + house + warehouse + wholesaler + village static groups into 1 draw call per material
+  const bakedAtlas = { material: mat.atlasMaterial, tiles: mat.atlasTiles };
+
+  // Merge terrain + house + warehouse + wholesaler + village static groups into batched draw calls
   const staticBake = bakeStaticGroupsWithAo(
     root,
     new Set([
@@ -262,7 +264,8 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       'wholesaler_static',
       'village_static',
     ]),
-    worldOccluders
+    worldOccluders,
+    bakedAtlas
   );
   disposers.push(staticBake.dispose);
 
@@ -279,7 +282,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       { minX: -5.98, maxX: -5.06, minY: 0.5, maxY: 1.55, minZ: -2.05, maxZ: 1.65, strength: 0.18 },
       { minX: 5.12, maxX: 5.98, minY: 0.5, maxY: 2.6, minZ: 0.08, maxZ: 2.5, strength: 0.2 },
     ];
-    disposers.push(bakeVertexAoOntoGroup(boatStatic, boatOccluders, 0.54));
+    disposers.push(bakeVertexAoOntoGroup(boatStatic, boatOccluders, 0.54, bakedAtlas));
     freezeStaticObject(boatStatic);
   }
 

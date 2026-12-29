@@ -1,4 +1,14 @@
 import * as THREE from 'three';
+import { computeAtlasTileRect, type AtlasTileRect } from '../../shared/baking';
+
+export interface AtlasTileInfo {
+  u0: number;
+  v0: number;
+  rx: number;
+  ry: number;
+  roughness: number;
+  metalness: number;
+}
 
 export interface MaterialPalette {
   teakDark: THREE.MeshStandardMaterial;
@@ -33,6 +43,8 @@ export interface MaterialPalette {
   plasterSage: THREE.MeshStandardMaterial;
   plasterTerracotta: THREE.MeshStandardMaterial;
   plasterBlue: THREE.MeshStandardMaterial;
+  atlasMaterial: THREE.MeshStandardMaterial;
+  atlasTiles: Map<THREE.Material, AtlasTileInfo>;
   dispose: () => void;
 }
 
@@ -193,6 +205,104 @@ function createTileTexture(): HTMLCanvasElement {
   return c;
 }
 
+const ATLAS_SIZE = 1024;
+const ATLAS_GRID = 4;
+const ATLAS_PADDING = 16;
+
+function drawPaddedAtlasTile(
+  ctx: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  rect: AtlasTileRect
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.cellX, rect.cellY, rect.cellSize, rect.cellSize);
+  ctx.clip();
+  const s = rect.innerSize;
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      ctx.drawImage(src, rect.innerX + ox * s, rect.innerY + oy * s, s, s);
+    }
+  }
+  ctx.restore();
+}
+
+function createProceduralAtlasMaterial(
+  atlasTex: THREE.CanvasTexture,
+  tileSpan: number
+): THREE.MeshStandardMaterial {
+  const spanLit = tileSpan.toFixed(8);
+  const maxGradLit = ((ATLAS_PADDING - 1) / ATLAS_SIZE).toFixed(8);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: atlasTex,
+    vertexColors: true,
+    roughness: 1.0,
+    metalness: 1.0,
+  });
+
+  mat.customProgramCacheKey = () => 'river-market-procedural-atlas-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute vec4 aAtlasRect;
+attribute vec2 aAtlasMat;
+varying vec4 vAtlasRect;
+varying vec2 vAtlasMat;
+varying vec2 vAtlasUv;`
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+vAtlasRect = aAtlasRect;
+vAtlasMat = aAtlasMat;
+#ifdef USE_MAP
+  vAtlasUv = vMapUv;
+#else
+  vAtlasUv = vec2(0.0);
+#endif`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec4 vAtlasRect;
+varying vec2 vAtlasMat;
+varying vec2 vAtlasUv;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec2 atlasTiled = vAtlasUv * vAtlasRect.zw;
+  vec2 atlasLocalUv = vAtlasRect.xy + fract(atlasTiled) * ${spanLit};
+  vec2 atlasDx = dFdx(atlasTiled) * ${spanLit};
+  vec2 atlasDy = dFdy(atlasTiled) * ${spanLit};
+  float maxAtlasGrad = ${maxGradLit};
+  float dxLen = length(atlasDx);
+  float dyLen = length(atlasDy);
+  if (dxLen > maxAtlasGrad) atlasDx *= maxAtlasGrad / dxLen;
+  if (dyLen > maxAtlasGrad) atlasDy *= maxAtlasGrad / dyLen;
+  vec4 sampledDiffuseColor = textureGrad(map, atlasLocalUv, atlasDx, atlasDy);
+  diffuseColor *= sampledDiffuseColor;
+#endif`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        'float roughnessFactor = vAtlasMat.x;'
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        'float metalnessFactor = vAtlasMat.y;'
+      );
+  };
+
+  return mat;
+}
+
 export function createMaterialPalette(maxAniso: number): MaterialPalette {
   const textures: THREE.Texture[] = [];
   const materials: THREE.Material[] = [];
@@ -207,27 +317,90 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     return m;
   };
 
-  const teakDarkTex = regTex(createWoodTexture('#5e3d24', '#3b2413', '#432814', 6), 2, 2);
-  const teakMidTex = regTex(createWoodTexture('#8a5c36', '#5e3b1f', '#6b4425', 6), 2, 2);
-  const teakLightTex = regTex(createWoodTexture('#b88b5a', '#8c6438', '#996f40', 8), 2, 2);
-  const bambooTex = regTex(createBambooTexture(), 3, 2);
-  const zincTex = regTex(createCorrugatedTexture('#859298', '#66737a'), 3, 2);
-  const terraTex = regTex(createCorrugatedTexture('#a84d32', '#7d341f'), 3, 2);
-  const grassTex = regTex(createGrassTexture(), 18, 18);
-  const roadTex = regTex(createRoadTexture(), 1, 14);
-  const tileTex = regTex(createTileTexture(), 6, 4);
+  const teakDarkCanvas = createWoodTexture('#5e3d24', '#3b2413', '#432814', 6);
+  const teakMidCanvas = createWoodTexture('#8a5c36', '#5e3b1f', '#6b4425', 6);
+  const teakLightCanvas = createWoodTexture('#b88b5a', '#8c6438', '#996f40', 8);
+  const bambooCanvas = createBambooTexture();
+  const zincCanvas = createCorrugatedTexture('#859298', '#66737a');
+  const terraCanvas = createCorrugatedTexture('#a84d32', '#7d341f');
+  const grassCanvas = createGrassTexture();
+  const roadCanvas = createRoadTexture();
+  const tileCanvas = createTileTexture();
+
+  const teakDarkTex = regTex(teakDarkCanvas, 2, 2);
+  const teakMidTex = regTex(teakMidCanvas, 2, 2);
+  const teakLightTex = regTex(teakLightCanvas, 2, 2);
+  const bambooTex = regTex(bambooCanvas, 3, 2);
+  const zincTex = regTex(zincCanvas, 3, 2);
+  const terraTex = regTex(terraCanvas, 3, 2);
+  const grassTex = regTex(grassCanvas, 18, 18);
+  const roadTex = regTex(roadCanvas, 1, 14);
+  const tileTex = regTex(tileCanvas, 6, 4);
+
+  const teakDark = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakDarkTex, roughness: 0.85, metalness: 0.02 }));
+  const teakMid = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakMidTex, roughness: 0.8, metalness: 0.02 }));
+  const teakLight = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakLightTex, roughness: 0.78, metalness: 0.02 }));
+  const bamboo = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: bambooTex, roughness: 0.88, metalness: 0 }));
+  const zincRoof = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: zincTex, roughness: 0.45, metalness: 0.42 }));
+  const terracottaRoof = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: terraTex, roughness: 0.76, metalness: 0.05 }));
+  const grass = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: grassTex, roughness: 0.95, metalness: 0 }));
+  const asphalt = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: roadTex, roughness: 0.88, metalness: 0.04 }));
+  const tileFloor = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: tileTex, roughness: 0.55, metalness: 0.04 }));
+
+  // Pack all 9 static world/interior textures into one 1024x1024 4x4 padded atlas
+  const [atlasCanvas, atlasCtx] = makeCanvas(ATLAS_SIZE, ATLAS_SIZE);
+  const atlasTiles = new Map<THREE.Material, AtlasTileInfo>();
+  const atlasEntries: Array<[THREE.MeshStandardMaterial, HTMLCanvasElement, number, number]> = [
+    [teakDark, teakDarkCanvas, 2, 2],
+    [teakMid, teakMidCanvas, 2, 2],
+    [teakLight, teakLightCanvas, 2, 2],
+    [bamboo, bambooCanvas, 3, 2],
+    [zincRoof, zincCanvas, 3, 2],
+    [terracottaRoof, terraCanvas, 3, 2],
+    [grass, grassCanvas, 18, 18],
+    [asphalt, roadCanvas, 1, 14],
+    [tileFloor, tileCanvas, 6, 4],
+  ];
+
+  let tileSpan = (ATLAS_SIZE / ATLAS_GRID - ATLAS_PADDING * 2) / ATLAS_SIZE;
+  atlasEntries.forEach(([mat, canvas, rx, ry], index) => {
+    const rect = computeAtlasTileRect(index, ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
+    tileSpan = rect.span;
+    drawPaddedAtlasTile(atlasCtx, canvas, rect);
+    atlasTiles.set(mat, {
+      u0: rect.u0,
+      v0: rect.v0,
+      rx,
+      ry,
+      roughness: mat.roughness,
+      metalness: mat.metalness,
+    });
+  });
+
+  const atlasTex = new THREE.CanvasTexture(atlasCanvas);
+  atlasTex.colorSpace = THREE.SRGBColorSpace;
+  atlasTex.wrapS = THREE.ClampToEdgeWrapping;
+  atlasTex.wrapT = THREE.ClampToEdgeWrapping;
+  atlasTex.generateMipmaps = true;
+  atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+  atlasTex.magFilter = THREE.LinearFilter;
+  atlasTex.anisotropy = Math.min(8, maxAniso);
+  atlasTex.needsUpdate = true;
+  textures.push(atlasTex);
+
+  const atlasMaterial = regMat(createProceduralAtlasMaterial(atlasTex, tileSpan));
 
   return {
-    teakDark: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakDarkTex, roughness: 0.85, metalness: 0.02 })),
-    teakMid: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakMidTex, roughness: 0.8, metalness: 0.02 })),
-    teakLight: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakLightTex, roughness: 0.78, metalness: 0.02 })),
-    bamboo: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: bambooTex, roughness: 0.88, metalness: 0 })),
+    teakDark,
+    teakMid,
+    teakLight,
+    bamboo,
     plasterWarm: regMat(new THREE.MeshStandardMaterial({ color: 0xeadfce, roughness: 0.9, metalness: 0 })),
-    zincRoof: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: zincTex, roughness: 0.45, metalness: 0.42 })),
-    terracottaRoof: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: terraTex, roughness: 0.76, metalness: 0.05 })),
-    grass: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: grassTex, roughness: 0.95, metalness: 0 })),
+    zincRoof,
+    terracottaRoof,
+    grass,
     dirt: regMat(new THREE.MeshStandardMaterial({ color: 0x9b7e57, roughness: 0.95, metalness: 0 })),
-    asphalt: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: roadTex, roughness: 0.88, metalness: 0.04 })),
+    asphalt,
     concrete: regMat(new THREE.MeshStandardMaterial({ color: 0xb3b0a6, roughness: 0.86, metalness: 0.02 })),
     freezerMetal: regMat(new THREE.MeshStandardMaterial({ color: 0xd9e6ea, roughness: 0.28, metalness: 0.35 })),
     boatHull: regMat(new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.74, metalness: 0.02 })),
@@ -243,13 +416,15 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     palmLeaf: regMat(new THREE.MeshStandardMaterial({ color: 0x457d3b, roughness: 0.78, metalness: 0, side: THREE.DoubleSide })),
     reed: regMat(new THREE.MeshStandardMaterial({ color: 0x5f8540, roughness: 0.86, metalness: 0, side: THREE.DoubleSide })),
     crateWood: regMat(new THREE.MeshStandardMaterial({ color: 0xab7c46, roughness: 0.84, metalness: 0 })),
-    tileFloor: regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: tileTex, roughness: 0.55, metalness: 0.04 })),
+    tileFloor,
     shelfMetal: regMat(new THREE.MeshStandardMaterial({ color: 0xd8dfd8, roughness: 0.42, metalness: 0.25 })),
     chillerGlass: regMat(new THREE.MeshStandardMaterial({ color: 0x99d6e0, roughness: 0.14, metalness: 0.2, transparent: true, opacity: 0.55 })),
     windowWarm: regMat(new THREE.MeshBasicMaterial({ color: 0xf4dca4 })),
     plasterSage: regMat(new THREE.MeshStandardMaterial({ color: 0xc6d3be, roughness: 0.9, metalness: 0 })),
     plasterTerracotta: regMat(new THREE.MeshStandardMaterial({ color: 0xdcb49a, roughness: 0.9, metalness: 0 })),
     plasterBlue: regMat(new THREE.MeshStandardMaterial({ color: 0xb7ccd6, roughness: 0.9, metalness: 0 })),
+    atlasMaterial,
+    atlasTiles,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());

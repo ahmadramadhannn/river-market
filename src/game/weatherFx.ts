@@ -116,21 +116,10 @@ export function createWeatherFx(waterY = -0.35): WeatherFx {
     });
   }
 
-  // ── 2. Volumetric diagonal sun rays (crepuscular shafts over the minimarket & river) ──
+  // ── 2. Instanced volumetric diagonal sun rays (1 draw call for all 14 planes, replaces 14!) ──
   const rayTex = createSunRayTexture();
   disposables.push(rayTex);
-  const rayGroup = new THREE.Group();
-  rayGroup.name = 'sun_rays';
-  rayGroup.userData.skipReflection = true;
-  group.add(rayGroup);
 
-  interface SunRayItem {
-    pivot: THREE.Group;
-    mat: THREE.MeshBasicMaterial;
-    phase: number;
-    baseWidth: number;
-    baseOpacity: number;
-  }
   const raySpecs: Array<[number, number, number, number, number]> = [
     [-8.5, 4.2, 5.4, 0.25, 0.2],
     [-3.0, 6.2, 7.0, 0.32, 1.3],
@@ -140,35 +129,53 @@ export function createWeatherFx(waterY = -0.35): WeatherFx {
     [-1.2, 11.4, 7.4, 0.28, 5.4],
     [-12.0, 9.2, 5.2, 0.22, 2.9],
   ];
+  const RAY_INSTANCE_COUNT = raySpecs.length * 2;
   const rayGeo = new THREE.PlaneGeometry(1, 24);
-  disposables.push(rayGeo);
+  const rayAlphas = new Float32Array(RAY_INSTANCE_COUNT);
+  const rayAlphaAttr = new THREE.InstancedBufferAttribute(rayAlphas, 1);
+  rayGeo.setAttribute('aAlpha', rayAlphaAttr);
 
-  const sunRays: SunRayItem[] = raySpecs.map(([rx, rz, width, baseOpacity, phase]) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(rx, 9.2, rz);
-    pivot.userData.skipReflection = true;
-    const mat = new THREE.MeshBasicMaterial({
-      map: rayTex,
-      color: 0xffebb8,
-      transparent: true,
-      opacity: baseOpacity,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-    disposables.push(mat);
-
-    const pA = new THREE.Mesh(rayGeo, mat);
-    pA.scale.set(width, 1, 1);
-    pA.userData.skipReflection = true;
-    const pB = new THREE.Mesh(rayGeo, mat);
-    pB.scale.set(width * 0.85, 1, 1);
-    pB.rotation.y = Math.PI * 0.45;
-    pB.userData.skipReflection = true;
-    pivot.add(pA, pB);
-    rayGroup.add(pivot);
-    return { pivot, mat, phase, baseWidth: width, baseOpacity };
+  const rayMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tMap: { value: rayTex },
+      uColor: { value: new THREE.Color(0xffebb8) },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aAlpha;
+      varying vec2 vUv;
+      varying float vAlpha;
+      void main() {
+        vUv = uv;
+        vAlpha = aAlpha;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tMap;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying float vAlpha;
+      void main() {
+        if (vAlpha <= 0.005) discard;
+        vec4 texel = texture2D(tMap, vUv);
+        gl_FragColor = vec4(uColor * texel.rgb, texel.a * vAlpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
   });
+  disposables.push(rayGeo, rayMat);
+
+  const rayMesh = new THREE.InstancedMesh(rayGeo, rayMat, RAY_INSTANCE_COUNT);
+  rayMesh.name = 'instanced_sun_rays';
+  rayMesh.frustumCulled = false;
+  rayMesh.userData.skipReflection = true;
+  group.add(rayMesh);
+
+  const rayCurOpacities = raySpecs.map((s) => s[3]);
 
   // ── 3. Diagonal falling rain streaks (LineSegments with intensity-scaled drawRange) ──
   const rainOffsets = new Float32Array(RAIN_COUNT * 3);
@@ -262,6 +269,10 @@ export function createWeatherFx(waterY = -0.35): WeatherFx {
   const _rayNoon = new THREE.Color('#fff0c8');
   const _rayGold = new THREE.Color('#ffcb82');
   const _rayColor = new THREE.Color();
+  const _rayQuat = new THREE.Quaternion();
+  const _rayCrossQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.45);
+  const _raySwayQuat = new THREE.Quaternion();
+  const _rayZAxis = new THREE.Vector3(0, 0, 1);
   const _dummy = new THREE.Object3D();
 
   return {
@@ -299,18 +310,45 @@ export function createWeatherFx(waterY = -0.35): WeatherFx {
         cloudMesh.instanceMatrix.needsUpdate = true;
       }
 
-      // Sun rays: tilt shafts along live sun vector & pulse softly across the market
-      rayGroup.visible = weather.sunRayStrength > 0.025;
-      if (rayGroup.visible) {
+      // Sun rays: single InstancedMesh tilted along live sun vector & pulsing softly
+      rayMesh.visible = weather.sunRayStrength > 0.025;
+      if (rayMesh.visible) {
         _sunDir.copy(sunPos).normalize();
         _rayColor.lerpColors(_rayGold, _rayNoon, THREE.MathUtils.clamp(sunWarmth, 0, 1));
-        for (const r of sunRays) {
-          r.pivot.quaternion.setFromUnitVectors(_up, _sunDir);
-          r.pivot.rotation.z += Math.sin(elapsed * 0.22 + r.phase) * 0.025;
-          const shimmer = 0.72 + Math.sin(elapsed * 0.55 + r.phase) * 0.28;
-          r.mat.color.copy(_rayColor);
-          r.mat.opacity = dampValue(r.mat.opacity, r.baseOpacity * weather.sunRayStrength * shimmer, 4.5, dt);
+        rayMat.uniforms.uColor.value.copy(_rayColor);
+        _rayQuat.setFromUnitVectors(_up, _sunDir);
+
+        for (let i = 0; i < raySpecs.length; i++) {
+          const [rx, rz, width, baseOpacity, phase] = raySpecs[i];
+          const shimmer = 0.72 + Math.sin(elapsed * 0.55 + phase) * 0.28;
+          rayCurOpacities[i] = dampValue(
+            rayCurOpacities[i],
+            baseOpacity * weather.sunRayStrength * shimmer,
+            4.5,
+            dt
+          );
+          const sway = Math.sin(elapsed * 0.22 + phase) * 0.025;
+          _raySwayQuat.setFromAxisAngle(_rayZAxis, sway);
+
+          // Plane A
+          _dummy.position.set(rx, 9.2, rz);
+          _dummy.quaternion.copy(_rayQuat).multiply(_raySwayQuat);
+          _dummy.scale.set(width, 1, 1);
+          _dummy.updateMatrix();
+          const idxA = i * 2;
+          rayMesh.setMatrixAt(idxA, _dummy.matrix);
+          rayAlphas[idxA] = rayCurOpacities[i];
+
+          // Plane B (crossed at ~81° for volumetric thickness from all camera angles)
+          _dummy.quaternion.multiply(_rayCrossQuat);
+          _dummy.scale.set(width * 0.85, 1, 1);
+          _dummy.updateMatrix();
+          const idxB = idxA + 1;
+          rayMesh.setMatrixAt(idxB, _dummy.matrix);
+          rayAlphas[idxB] = rayCurOpacities[i];
         }
+        rayMesh.instanceMatrix.needsUpdate = true;
+        rayAlphaAttr.needsUpdate = true;
       }
 
       // Rain streaks: scale active drawn segments dynamically by rain intensity

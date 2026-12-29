@@ -25,6 +25,8 @@ export function buildWarehouse(mat: MaterialPalette, ox = 7.5, oy = 0, oz = -6.2
     { name: 'rack_l', geometry: createBox(1.1, 2.1, 3.6), material: mat.bamboo, position: [-2.45, 1.25, -0.3] },
     { name: 'rack_back', geometry: createBox(3.4, 1.9, 0.8), material: mat.crateWood, position: [0.3, 1.15, -1.95] },
     { name: 'freezer_body', geometry: createBox(1.75, 0.92, 0.95), material: mat.freezerMetal, position: [2.05, 0.66, -0.35] },
+    // Warm overhead lamp shade merged into baked world
+    { name: 'wh_lamp_shade', geometry: new THREE.ConeGeometry(0.28, 0.24, 8), material: mat.lampShade, position: [0, 3.1, 3.0] },
   ];
 
   group.add(buildMergedStaticGroup('warehouse_static', staticParts, false));
@@ -90,11 +92,6 @@ export function buildWarehouse(mat: MaterialPalette, ox = 7.5, oy = 0, oz = -6.2
     currentValue: 0,
   });
 
-  // Warm overhead lamp shade
-  const lamp = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.24, 8), mat.lampShade);
-  lamp.position.set(0, 3.1, 3.0);
-  lamp.userData.skipReflection = true;
-  group.add(lamp);
 
   const colliders: WorldCollider[] = [
     { id: 'wh_back', label: 'Warehouse back wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox - 3.5, maxX: ox + 3.5, minZ: oz - 2.75, maxZ: oz - 2.35, minY: 0, maxY: 4.5 } },

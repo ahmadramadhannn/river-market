@@ -205,3 +205,71 @@ export function bakeGroundShadowPixels(
 
   return data;
 }
+
+export interface SolidMaterialProps {
+  hasMap: boolean;
+  transparent: boolean;
+  metalness: number;
+  roughness: number;
+  isDoubleSide: boolean;
+  isEmissive?: boolean;
+}
+
+/**
+ * Returns true when a MeshStandardMaterial can be safely collapsed into a single shared
+ * vertex-colored matte batch without changing its visual appearance or UV mapping.
+ */
+export function isMergeableSolidMatteMaterial(props: SolidMaterialProps): boolean {
+  if (props.hasMap || props.transparent || props.isDoubleSide || props.isEmissive) {
+    return false;
+  }
+  return props.metalness <= 0.15 && props.roughness >= 0.65;
+}
+
+export interface AtlasTileRect {
+  /** Pixel X origin of the full padded cell */
+  cellX: number;
+  /** Pixel Y origin of the full padded cell */
+  cellY: number;
+  /** Pixel size of the full padded cell */
+  cellSize: number;
+  /** Pixel X origin of inner usable tile */
+  innerX: number;
+  /** Pixel Y origin of inner usable tile */
+  innerY: number;
+  /** Pixel size of inner usable tile */
+  innerSize: number;
+  /** Normalized WebGL UV origin U (left edge of inner tile) */
+  u0: number;
+  /** Normalized WebGL UV origin V (bottom edge of inner tile, flipY=true) */
+  v0: number;
+  /** Normalized UV span of inner tile */
+  span: number;
+}
+
+/**
+ * Computes pixel and normalized WebGL UV coordinates for a tile inside a padded square
+ * texture atlas so mipmaps and bilinear filtering never bleed across neighboring tiles.
+ */
+export function computeAtlasTileRect(
+  index: number,
+  gridCols = 4,
+  atlasSize = 1024,
+  paddingPx = 16
+): AtlasTileRect {
+  const cellSize = Math.floor(atlasSize / gridCols);
+  const col = index % gridCols;
+  const row = Math.floor(index / gridCols);
+  const cellX = col * cellSize;
+  const cellY = row * cellSize;
+  const innerX = cellX + paddingPx;
+  const innerY = cellY + paddingPx;
+  const innerSize = cellSize - paddingPx * 2;
+  const u0 = innerX / atlasSize;
+  // flipY=true maps canvas bottom of inner tile (innerY + innerSize) to WebGL V origin
+  const v0 = 1 - (innerY + innerSize) / atlasSize;
+  const span = innerSize / atlasSize;
+  return { cellX, cellY, cellSize, innerX, innerY, innerSize, u0, v0, span };
+}
+
+

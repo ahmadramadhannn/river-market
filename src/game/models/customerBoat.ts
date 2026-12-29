@@ -1,93 +1,143 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LOD_DIST_LOW, LOD_DIST_MED } from '../../../shared/lod';
-import { buildMergedStaticGroup, createBox, type StaticPartSpec } from '../geometryMerge';
 import type { MaterialPalette } from '../textures';
 
-const cachedHullMaterials = new Map<string, THREE.MeshStandardMaterial>();
+// Single shared vertex-colored material for ALL moored & customer sampan boats (1 draw call per boat!)
+let sharedSampanMat: THREE.MeshStandardMaterial | null = null;
 
-function getHullMaterial(mat: MaterialPalette, hullColorHex: string): THREE.MeshStandardMaterial {
-  if (hullColorHex === '#6b4226') return mat.boatHull;
-  let cached = cachedHullMaterials.get(hullColorHex);
-  if (!cached) {
-    cached = new THREE.MeshStandardMaterial({ color: hullColorHex, roughness: 0.78 });
-    cachedHullMaterials.set(hullColorHex, cached);
+function getSharedSampanMaterial(): THREE.MeshStandardMaterial {
+  if (!sharedSampanMat) {
+    sharedSampanMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.8,
+      metalness: 0.02,
+    });
   }
-  return cached;
+  return sharedSampanMat;
 }
 
 export function disposeCachedHullMaterials(): void {
-  cachedHullMaterials.forEach((m) => m.dispose());
-  cachedHullMaterials.clear();
+  if (sharedSampanMat) {
+    sharedSampanMat.dispose();
+    sharedSampanMat = null;
+  }
 }
 
-function disposeGroupGeometries(group: THREE.Object3D): void {
-  group.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.geometry) {
-      obj.geometry.dispose();
+interface ColoredBoxSpec {
+  w: number;
+  h: number;
+  d: number;
+  color: string;
+  position: [number, number, number];
+  rotation?: [number, number, number];
+}
+
+function buildMergedColoredMesh(
+  name: string,
+  specs: ColoredBoxSpec[]
+): { mesh: THREE.Mesh; geo: THREE.BufferGeometry } {
+  const mat4 = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3(1, 1, 1);
+  const col = new THREE.Color();
+
+  const geos: THREE.BufferGeometry[] = [];
+  for (const s of specs) {
+    const g = new THREE.BoxGeometry(s.w, s.h, s.d).toNonIndexed();
+    pos.set(...s.position);
+    euler.set(...(s.rotation ?? [0, 0, 0]));
+    quat.setFromEuler(euler);
+    mat4.compose(pos, quat, scl);
+    g.applyMatrix4(mat4);
+
+    // Strip uv to keep attributes lean and consistent
+    if (g.getAttribute('uv')) g.deleteAttribute('uv');
+
+    const count = g.getAttribute('position').count;
+    const colors = new Float32Array(count * 3);
+    col.set(s.color);
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      colors[i3] = col.r;
+      colors[i3 + 1] = col.g;
+      colors[i3 + 2] = col.b;
     }
-  });
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geos.push(g);
+  }
+
+  const merged = mergeGeometries(geos, false)!;
+  geos.forEach((g) => g.dispose());
+  merged.computeBoundingSphere();
+
+  const mesh = new THREE.Mesh(merged, getSharedSampanMaterial());
+  mesh.name = name;
+  return { mesh, geo: merged };
 }
 
 /**
- * Full-detail sampan boat (7 merged boxes across hull, gunwales, thwart & basket).
+ * Full-detail single-draw-call sampan boat (7 merged vertex-colored boxes across hull, gunwales, thwart & basket).
  */
-export function buildCustomerBoatMesh(mat: MaterialPalette, hullColorHex = '#6b4226'): THREE.Group {
+export function buildCustomerBoatMesh(_mat: MaterialPalette, hullColorHex = '#6b4226'): THREE.Group {
   const group = new THREE.Group();
   group.name = 'customer_sampan';
-
-  const hullMat = getHullMaterial(mat, hullColorHex);
-
-  const staticParts: StaticPartSpec[] = [
-    { name: 'hull_center', geometry: createBox(1.15, 0.28, 2.2), material: hullMat, position: [0, 0.05, 0] },
-    { name: 'hull_bow', geometry: createBox(0.75, 0.34, 0.72), material: hullMat, position: [0, 0.14, 1.3], rotation: [-0.28, 0, 0] },
-    { name: 'hull_stern', geometry: createBox(0.75, 0.34, 0.72), material: hullMat, position: [0, 0.14, -1.3], rotation: [0.28, 0, 0] },
-    { name: 'gunwale_l', geometry: createBox(0.1, 0.2, 2.35), material: mat.teakDark, position: [-0.55, 0.24, 0] },
-    { name: 'gunwale_r', geometry: createBox(0.1, 0.2, 2.35), material: mat.teakDark, position: [0.55, 0.24, 0] },
-    { name: 'thwart_mid', geometry: createBox(1.05, 0.06, 0.35), material: mat.teakLight, position: [0, 0.2, -0.15] },
-    { name: 'basket_front', geometry: createBox(0.55, 0.22, 0.42), material: mat.bamboo, position: [0, 0.26, 0.72] },
-  ];
-
-  group.add(buildMergedStaticGroup('sampan_static', staticParts, false));
+  const built = buildMergedColoredMesh('sampan_high', [
+    { w: 1.15, h: 0.28, d: 2.2, color: hullColorHex, position: [0, 0.05, 0] },
+    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, 1.3], rotation: [-0.28, 0, 0] },
+    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, -1.3], rotation: [0.28, 0, 0] },
+    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [-0.55, 0.24, 0] },
+    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [0.55, 0.24, 0] },
+    { w: 1.05, h: 0.06, d: 0.35, color: '#a87d4e', position: [0, 0.2, -0.15] },
+    { w: 0.55, h: 0.22, d: 0.42, color: '#c8aa74', position: [0, 0.26, 0.72] },
+  ]);
+  group.add(built.mesh);
   return group;
 }
 
 /**
- * 3-tier distance-based THREE.LOD sampan boat:
- * - High (0m+): Full multi-part sampan with gunwales, thwart & cargo basket (84 tris)
- * - Med (12m+): Simplified hull + upper trim slab (24 tris)
- * - Low (24m+): Minimal single hull prism silhouette (12 tris)
+ * 3-tier distance-based THREE.LOD sampan boat — EVERY tier is exactly 1 draw call
+ * sharing ONE single vertex-colored material across all moored & customer boats!
  */
 export function buildCustomerBoatLod(
-  mat: MaterialPalette,
+  _mat: MaterialPalette,
   hullColorHex = '#6b4226'
 ): { lod: THREE.LOD; dispose: () => void } {
-  const hullMat = getHullMaterial(mat, hullColorHex);
   const lod = new THREE.LOD();
   lod.name = 'customer_sampan_lod';
 
-  const high = buildCustomerBoatMesh(mat, hullColorHex);
+  const high = buildMergedColoredMesh('sampan_high', [
+    { w: 1.15, h: 0.28, d: 2.2, color: hullColorHex, position: [0, 0.05, 0] },
+    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, 1.3], rotation: [-0.28, 0, 0] },
+    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, -1.3], rotation: [0.28, 0, 0] },
+    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [-0.55, 0.24, 0] },
+    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [0.55, 0.24, 0] },
+    { w: 1.05, h: 0.06, d: 0.35, color: '#a87d4e', position: [0, 0.2, -0.15] },
+    { w: 0.55, h: 0.22, d: 0.42, color: '#c8aa74', position: [0, 0.26, 0.72] },
+  ]);
 
-  const medParts: StaticPartSpec[] = [
-    { name: 'hull_med', geometry: createBox(1.12, 0.3, 3.05), material: hullMat, position: [0, 0.08, 0] },
-    { name: 'rim_med', geometry: createBox(1.18, 0.14, 2.45), material: mat.teakDark, position: [0, 0.24, 0] },
-  ];
-  const med = buildMergedStaticGroup('sampan_med', medParts, false);
+  const med = buildMergedColoredMesh('sampan_med', [
+    { w: 1.12, h: 0.3, d: 3.05, color: hullColorHex, position: [0, 0.08, 0] },
+    { w: 1.18, h: 0.14, d: 2.45, color: '#4d321d', position: [0, 0.24, 0] },
+  ]);
 
-  const lowGeo = createBox(1.1, 0.34, 3.0);
-  const low = new THREE.Mesh(lowGeo, hullMat);
-  low.name = 'sampan_low';
-  low.position.set(0, 0.1, 0);
+  const low = buildMergedColoredMesh('sampan_low', [
+    { w: 1.1, h: 0.34, d: 3.0, color: hullColorHex, position: [0, 0.1, 0] },
+  ]);
 
-  lod.addLevel(high, 0);
-  lod.addLevel(med, LOD_DIST_MED);
-  lod.addLevel(low, LOD_DIST_LOW);
+  lod.addLevel(high.mesh, 0);
+  lod.addLevel(med.mesh, LOD_DIST_MED);
+  lod.addLevel(low.mesh, LOD_DIST_LOW);
 
   return {
     lod,
     dispose: () => {
-      disposeGroupGeometries(high);
-      disposeGroupGeometries(med);
-      lowGeo.dispose();
+      high.geo.dispose();
+      med.geo.dispose();
+      low.geo.dispose();
     },
   };
 }

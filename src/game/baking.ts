@@ -3,10 +3,19 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   bakeGroundShadowPixels,
   computeBakedVertexAo,
+  isMergeableSolidMatteMaterial,
   type BakedOccluderBox,
   type ShadowCasterBox,
   type ShadowMapBounds,
 } from '../../shared/baking';
+
+export interface BakedAtlasConfig {
+  material: THREE.MeshStandardMaterial;
+  tiles: ReadonlyMap<
+    THREE.Material,
+    { u0: number; v0: number; rx: number; ry: number; roughness: number; metalness: number }
+  >;
+}
 
 export interface StaticBakeResult {
   group: THREE.Group;
@@ -53,11 +62,15 @@ function applyBakedVertexAo(
   occluders: ReadonlyArray<BakedOccluderBox>,
   floorY: number,
   contactHeight: number,
-  minAo: number
+  minAo: number,
+  tintColor?: THREE.Color
 ): number {
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
   const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
+  const tr = tintColor ? tintColor.r : 1;
+  const tg = tintColor ? tintColor.g : 1;
+  const tb = tintColor ? tintColor.b : 1;
   for (let i = 0; i < pos.count; i++) {
     const ao = computeBakedVertexAo(
       pos.getX(i),
@@ -70,12 +83,24 @@ function applyBakedVertexAo(
       { floorY, contactHeight, minAo }
     );
     const i3 = i * 3;
-    colors[i3] = ao;
-    colors[i3 + 1] = ao;
-    colors[i3 + 2] = ao;
+    colors[i3] = ao * tr;
+    colors[i3 + 1] = ao * tg;
+    colors[i3 + 2] = ao * tb;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return pos.count;
+}
+
+function isMatteStandardMergeable(mat: THREE.Material): mat is THREE.MeshStandardMaterial {
+  if (!(mat instanceof THREE.MeshStandardMaterial)) return false;
+  return isMergeableSolidMatteMaterial({
+    hasMap: Boolean(mat.map || mat.normalMap || mat.roughnessMap || mat.metalnessMap || mat.aoMap),
+    transparent: mat.transparent,
+    metalness: mat.metalness,
+    roughness: mat.roughness,
+    isDoubleSide: mat.side === THREE.DoubleSide,
+    isEmissive: mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0,
+  });
 }
 
 function cloneMaterialWithVertexColors(
@@ -99,15 +124,51 @@ function cloneMaterialWithVertexColors(
   return cloned;
 }
 
+function getSharedMatteBatchMaterial(
+  disposables: THREE.Material[]
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  disposables.push(mat);
+  return mat;
+}
+
+function applyAtlasAttributes(
+  geo: THREE.BufferGeometry,
+  tile: { u0: number; v0: number; rx: number; ry: number; roughness: number; metalness: number }
+): void {
+  const count = geo.getAttribute('position').count;
+  const rects = new Float32Array(count * 4);
+  const mats = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const i4 = i * 4;
+    rects[i4] = tile.u0;
+    rects[i4 + 1] = tile.v0;
+    rects[i4 + 2] = tile.rx;
+    rects[i4 + 3] = tile.ry;
+    const i2 = i * 2;
+    mats[i2] = tile.roughness;
+    mats[i2 + 1] = tile.metalness;
+  }
+  geo.setAttribute('aAtlasRect', new THREE.BufferAttribute(rects, 4));
+  geo.setAttribute('aAtlasMat', new THREE.BufferAttribute(mats, 2));
+}
+
 /**
  * Merges static terrain and building meshes from the given groups into ONE baked draw call
- * per material in world space, bakes static ambient occlusion into vertex colors, and freezes
- * static transform matrices.
+ * for all atlas-packed textured materials, ONE single vertex-colored draw call for all untextured
+ * matte materials (plaster walls, dirt, awnings, concrete, crates), plus any unlit animated glow
+ * materials, while baking static ambient occlusion into vertex colors and freezing matrices.
  */
 export function bakeStaticGroupsWithAo(
   root: THREE.Group,
   sourceGroupNames: ReadonlySet<string>,
-  occluders: ReadonlyArray<BakedOccluderBox>
+  occluders: ReadonlyArray<BakedOccluderBox>,
+  atlas?: BakedAtlasConfig
 ): StaticBakeResult {
   root.updateMatrixWorld(true);
   const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
@@ -118,6 +179,7 @@ export function bakeStaticGroupsWithAo(
   const bakedMatCache = new Map<THREE.Material, THREE.Material>();
   const bakedMaterials: THREE.Material[] = [];
   const bakedGeos: THREE.BufferGeometry[] = [];
+  let matteBatchMat: THREE.MeshStandardMaterial | null = null;
   let sourceMeshCount = 0;
   let bakedVertexCount = 0;
 
@@ -132,15 +194,27 @@ export function bakeStaticGroupsWithAo(
       relMat.multiplyMatrices(rootInv, child.matrixWorld);
       const geo = normalizeForBake(child.geometry, relMat);
 
-      const targetMat = cloneMaterialWithVertexColors(child.material, bakedMatCache, bakedMaterials);
-      if (targetMat !== child.material) {
+      let targetMat: THREE.Material;
+      const atlasTile = atlas?.tiles.get(child.material);
+      if (atlas && atlasTile) {
+        targetMat = atlas.material;
         bakedVertexCount += applyBakedVertexAo(geo, occluders, 0.02, 0.9, 0.56);
+        applyAtlasAttributes(geo, atlasTile);
+      } else if (isMatteStandardMergeable(child.material)) {
+        if (!matteBatchMat) matteBatchMat = getSharedMatteBatchMaterial(bakedMaterials);
+        targetMat = matteBatchMat;
+        bakedVertexCount += applyBakedVertexAo(geo, occluders, 0.02, 0.9, 0.56, child.material.color);
       } else {
-        // Keep emissive BasicMaterial un-darkened but matching attributes if merged
-        const count = geo.getAttribute('position').count;
-        const white = new Float32Array(count * 3);
-        white.fill(1);
-        geo.setAttribute('color', new THREE.BufferAttribute(white, 3));
+        targetMat = cloneMaterialWithVertexColors(child.material, bakedMatCache, bakedMaterials);
+        if (targetMat !== child.material) {
+          bakedVertexCount += applyBakedVertexAo(geo, occluders, 0.02, 0.9, 0.56);
+        } else {
+          // Keep emissive BasicMaterial un-darkened but matching attributes if merged
+          const count = geo.getAttribute('position').count;
+          const white = new Float32Array(count * 3);
+          white.fill(1);
+          geo.setAttribute('color', new THREE.BufferAttribute(white, 3));
+        }
       }
 
       const list = buckets.get(targetMat);
@@ -196,29 +270,101 @@ export function bakeStaticGroupsWithAo(
 
 /**
  * Bakes subtle local-space ambient occlusion onto a movable static group (e.g. the floating
- * minimarket barge) without merging it into world-space terrain.
+ * minimarket barge), collapsing all atlas-packed textured meshes into ONE draw call and all
+ * untextured matte PBR meshes into ONE draw call.
  */
 export function bakeVertexAoOntoGroup(
   group: THREE.Group,
   occluders: ReadonlyArray<BakedOccluderBox>,
-  floorY = 0.52
+  floorY = 0.52,
+  atlas?: BakedAtlasConfig
 ): () => void {
+  group.updateMatrixWorld(true);
+  const groupInv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
   const matCache = new Map<THREE.Material, THREE.Material>();
   const clonedMaterials: THREE.Material[] = [];
+  const createdGeos: THREE.BufferGeometry[] = [];
+  const atlasGeos: THREE.BufferGeometry[] = [];
+  const matteGeos: THREE.BufferGeometry[] = [];
+  const toRemove: Array<{ parent: THREE.Object3D; child: THREE.Mesh }> = [];
+  let matteBatchMat: THREE.MeshStandardMaterial | null = null;
 
   group.traverse((child) => {
     if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) return;
     if (Array.isArray(child.material) || child.material instanceof THREE.MeshBasicMaterial) return;
+    if (!child.parent) return;
+
+    const atlasTile = atlas?.tiles.get(child.material);
+    if (atlas && atlasTile) {
+      relMat.multiplyMatrices(groupInv, child.matrixWorld);
+      const geo = normalizeForBake(child.geometry, relMat);
+      applyBakedVertexAo(geo, occluders, floorY, 0.72, 0.64);
+      applyAtlasAttributes(geo, atlasTile);
+      atlasGeos.push(geo);
+      toRemove.push({ parent: child.parent, child });
+      return;
+    }
+
+    if (isMatteStandardMergeable(child.material)) {
+      if (!matteBatchMat) matteBatchMat = getSharedMatteBatchMaterial(clonedMaterials);
+      relMat.multiplyMatrices(groupInv, child.matrixWorld);
+      const geo = normalizeForBake(child.geometry, relMat);
+      applyBakedVertexAo(geo, occluders, floorY, 0.72, 0.64, child.material.color);
+      matteGeos.push(geo);
+      toRemove.push({ parent: child.parent, child });
+      return;
+    }
 
     const geo = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
     if (!geo.getAttribute('normal')) geo.computeVertexNormals();
     applyBakedVertexAo(geo, occluders, floorY, 0.72, 0.64);
     child.geometry.dispose();
     child.geometry = geo;
+    createdGeos.push(geo);
     child.material = cloneMaterialWithVertexColors(child.material, matCache, clonedMaterials);
   });
 
+  if (toRemove.length > 0) {
+    for (const item of toRemove) {
+      item.parent.remove(item.child);
+      item.child.geometry.dispose();
+    }
+  }
+
+  if (atlasGeos.length > 0 && atlas) {
+    const mergedAtlas = mergeGeometries(atlasGeos, false);
+    atlasGeos.forEach((g) => g.dispose());
+    if (mergedAtlas) {
+      mergedAtlas.computeBoundingBox();
+      mergedAtlas.computeBoundingSphere();
+      createdGeos.push(mergedAtlas);
+      const atlasMesh = new THREE.Mesh(mergedAtlas, atlas.material);
+      atlasMesh.name = `${group.name}_atlas_batch`;
+      atlasMesh.matrixAutoUpdate = false;
+      atlasMesh.updateMatrix();
+      group.add(atlasMesh);
+    }
+  }
+
+  if (matteGeos.length > 0 && matteBatchMat) {
+    const mergedMatte = mergeGeometries(matteGeos, false);
+    matteGeos.forEach((g) => g.dispose());
+    if (mergedMatte) {
+      mergedMatte.computeBoundingBox();
+      mergedMatte.computeBoundingSphere();
+      createdGeos.push(mergedMatte);
+      const matteMesh = new THREE.Mesh(mergedMatte, matteBatchMat);
+      matteMesh.name = `${group.name}_matte_batch`;
+      matteMesh.matrixAutoUpdate = false;
+      matteMesh.updateMatrix();
+      group.add(matteMesh);
+    }
+  }
+
   return () => {
+    createdGeos.forEach((g) => g.dispose());
     clonedMaterials.forEach((m) => m.dispose());
   };
 }

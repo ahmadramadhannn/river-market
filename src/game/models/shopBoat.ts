@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { InteractionZone, WorldCollider } from '../../../shared/collision';
 import type { BoatStop } from '../../../shared/types';
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from '../geometryMerge';
@@ -286,8 +287,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   group.add(gangplankVillage);
 
   // ── LIVE 3D PRODUCT PROPS TIED TO ACTUAL BOAT STOCK ──
-  // Pre-allocated single InstancedMesh per product ID (16 total) placed across produce crates,
-  // twin aisle gondolas, drinks chiller, and ice-cream freezer chest.
+  // ONE single InstancedMesh for ALL 16 products (replaces 16 draw calls & 16 materials with 1!)
   interface StockPropSpec {
     productId: string;
     color: number;
@@ -320,43 +320,59 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     { productId: 'es_coklat', color: 0x5a3a29, boxSize: [0.18, 0.2, 0.2], slots: [[5.36, 1.44, 1.84], [5.68, 1.44, 1.84], [5.36, 1.44, 2.20], [5.68, 1.44, 2.20], [5.52, 1.44, 2.02]] },
   ];
 
+  const totalStockSlots = stockPropSpecs.reduce((sum, spec) => sum + spec.slots.length, 0);
+  const stockGeo = new THREE.BoxGeometry(1, 1, 1);
+  const stockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+  const stockIm = new THREE.InstancedMesh(stockGeo, stockMat, totalStockSlots);
+  stockIm.name = 'stock_props_instanced';
+  stockIm.userData.skipReflection = true;
+  group.add(stockIm);
+
   let shelfPropsVisible = true;
-  const stockMeshes = new Map<string, { im: THREE.InstancedMesh; max: number; shown: number }>();
-  const stockDisposables: Array<{ dispose: () => void }> = [];
+  let shownStockCount = totalStockSlots;
+  const stockDisposables: Array<{ dispose: () => void }> = [stockGeo, stockMat];
   const slotDummy = new THREE.Object3D();
-  for (const spec of stockPropSpecs) {
-    const geo = new THREE.BoxGeometry(spec.boxSize[0], spec.boxSize[1], spec.boxSize[2]);
-    const pMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.7 });
-    const im = new THREE.InstancedMesh(geo, pMat, spec.slots.length);
-    im.name = `stock_prop_${spec.productId}`;
-    spec.slots.forEach(([x, y, z], idx) => {
-      slotDummy.position.set(x, y, z);
-      slotDummy.updateMatrix();
-      im.setMatrixAt(idx, slotDummy.matrix);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    im.userData.skipReflection = true;
-    group.add(im);
-    stockMeshes.set(spec.productId, { im, max: spec.slots.length, shown: spec.slots.length });
-    stockDisposables.push(geo, pMat);
-  }
+  const slotColor = new THREE.Color();
+
+  const packStockInstances = (boatQuantities: Record<string, number> | null) => {
+    let writeIdx = 0;
+    for (const spec of stockPropSpecs) {
+      const limit =
+        boatQuantities === null
+          ? spec.slots.length
+          : Math.min(spec.slots.length, Math.max(0, Math.floor(boatQuantities[spec.productId] ?? 0)));
+      if (limit <= 0) continue;
+      slotColor.setHex(spec.color);
+      for (let i = 0; i < limit; i++) {
+        const [x, y, z] = spec.slots[i];
+        slotDummy.position.set(x, y, z);
+        slotDummy.rotation.set(0, 0, 0);
+        slotDummy.scale.set(spec.boxSize[0], spec.boxSize[1], spec.boxSize[2]);
+        slotDummy.updateMatrix();
+        stockIm.setMatrixAt(writeIdx, slotDummy.matrix);
+        stockIm.setColorAt(writeIdx, slotColor);
+        writeIdx++;
+      }
+    }
+    shownStockCount = writeIdx;
+    stockIm.count = writeIdx;
+    stockIm.visible = shelfPropsVisible && writeIdx > 0;
+    stockIm.instanceMatrix.needsUpdate = true;
+    if (stockIm.instanceColor) stockIm.instanceColor.needsUpdate = true;
+    if (boatQuantities === null) {
+      stockIm.computeBoundingSphere();
+    }
+  };
+  packStockInstances(null);
 
   const syncStockVisuals = (boatQuantities: Record<string, number>) => {
-    for (const [productId, entry] of stockMeshes.entries()) {
-      const qty = Math.max(0, Math.floor(boatQuantities[productId] ?? 0));
-      const shown = Math.min(entry.max, qty);
-      entry.shown = shown;
-      entry.im.count = shown;
-      entry.im.visible = shelfPropsVisible && shown > 0;
-    }
+    packStockInstances(boatQuantities);
   };
 
   const setShelfPropsVisible = (visible: boolean) => {
     if (shelfPropsVisible === visible) return;
     shelfPropsVisible = visible;
-    for (const entry of stockMeshes.values()) {
-      entry.im.visible = shelfPropsVisible && entry.shown > 0;
-    }
+    stockIm.visible = shelfPropsVisible && shownStockCount > 0;
   };
 
   const areShelfPropsVisible = () => shelfPropsVisible;
@@ -381,17 +397,19 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
 
   const movingParts: MovingPart[] = [];
 
-  // Spinning Captain's Ship Wheel on the helm pedestal
+  // Spinning Captain's Ship Wheel on the helm pedestal (merged cross-spokes = 1 draw call less)
   const helmPivot = new THREE.Group();
   helmPivot.name = 'captains_helm_wheel';
   helmPivot.position.set(-4.1, 1.62, -2.35);
   const wheelRimGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12);
-  const wheelSpokeGeo = createBox(0.66, 0.04, 0.05);
-  const wheelSpoke2Geo = createBox(0.05, 0.04, 0.66);
+  const spA = createBox(0.66, 0.04, 0.05).toNonIndexed();
+  const spB = createBox(0.05, 0.04, 0.66).toNonIndexed();
+  const wheelSpokesGeo = mergeGeometries([spA, spB], false)!;
+  spA.dispose();
+  spB.dispose();
   const wheelRim = new THREE.Mesh(wheelRimGeo, mat.teakMid);
-  const spoke1 = new THREE.Mesh(wheelSpokeGeo, mat.teakDark);
-  const spoke2 = new THREE.Mesh(wheelSpoke2Geo, mat.teakDark);
-  helmPivot.add(wheelRim, spoke1, spoke2);
+  const spokes = new THREE.Mesh(wheelSpokesGeo, mat.teakDark);
+  helmPivot.add(wheelRim, spokes);
   group.add(helmPivot);
   movingParts.push({
     name: 'helmWheel',
@@ -404,15 +422,24 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   });
 
   // 1. Sliding glass minimarket doors on BOTH north (dock) and south (village/river) entrances
+  // Batched into 2 InstancedMeshes (8 draw calls -> 2!) driven by lightweight empty pivots
+  const doorFrameGeo = createBox(1.82, 2.25, 0.08);
+  const doorGlassGeo = createBox(1.52, 1.88, 0.1);
+  const doorPivots: THREE.Group[] = [];
+  const doorFrameIm = new THREE.InstancedMesh(doorFrameGeo, mat.teakDark, 4);
+  doorFrameIm.name = 'boat_door_frames_instanced';
+  doorFrameIm.frustumCulled = false;
+  const doorGlassIm = new THREE.InstancedMesh(doorGlassGeo, mat.chillerGlass, 4);
+  doorGlassIm.name = 'boat_door_glass_instanced';
+  doorGlassIm.frustumCulled = false;
+  group.add(doorFrameIm, doorGlassIm);
+
   const makeDoor = (name: string, closedX: number, openX: number, pz: number) => {
     const pivot = new THREE.Group();
     pivot.name = name;
     pivot.position.set(openX, 1.68, pz);
-    const frame = new THREE.Mesh(createBox(1.82, 2.25, 0.08), mat.teakDark);
-    const glass = new THREE.Mesh(createBox(1.52, 1.88, 0.1), mat.chillerGlass);
-    glass.position.set(0, 0.04, 0);
-    pivot.add(frame, glass);
     group.add(pivot);
+    doorPivots.push(pivot);
     movingParts.push({
       name,
       pivot,
@@ -433,7 +460,8 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const drawerPivot = new THREE.Group();
   drawerPivot.name = 'cash_drawer_pivot';
   drawerPivot.position.set(3.45, 1.38, -1.56);
-  const drawerMesh = new THREE.Mesh(createBox(0.56, 0.16, 0.42), mat.teakDark);
+  const drawerGeo = createBox(0.56, 0.16, 0.42);
+  const drawerMesh = new THREE.Mesh(drawerGeo, mat.teakDark);
   drawerPivot.add(drawerMesh);
   group.add(drawerPivot);
   movingParts.push({
@@ -446,33 +474,55 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     currentValue: -1.56,
   });
 
-  // 3. Four swaying warm lanterns on both porch corners
+  // 3. Four swaying warm lanterns batched into 2 InstancedMeshes (8 draw calls -> 2!)
   const lanternCoords: [number, number, number][] = [
     [-5.9, 3.05, -3.55],
     [5.9, 3.05, -3.55],
     [-5.9, 3.05, 3.35],
     [5.9, 3.05, 3.35],
   ];
-  lanternCoords.forEach((p, idx) => {
-    const lPivot = new THREE.Group();
-    lPivot.name = `lantern_pivot_${idx}`;
-    lPivot.position.set(p[0], p[1], p[2]);
-    const cord = new THREE.Mesh(createBox(0.03, 0.28, 0.03), mat.teakDark);
-    cord.position.set(0, -0.14, 0);
-    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.3, 8), mat.lanternGlow);
-    bulb.position.set(0, -0.35, 0);
-    lPivot.add(cord, bulb);
-    group.add(lPivot);
-    movingParts.push({
-      name: `lantern_${idx}`,
-      pivot: lPivot,
-      motion: 'swayZ',
-      trigger: 'always',
-      closedValue: 0,
-      openValue: 0.1,
-      currentValue: 0,
-    });
-  });
+  const cordGeo = createBox(0.03, 0.28, 0.03);
+  cordGeo.translate(0, -0.14, 0);
+  const bulbGeo = new THREE.CylinderGeometry(0.16, 0.13, 0.3, 8);
+  bulbGeo.translate(0, -0.35, 0);
+  const lanternCordsIm = new THREE.InstancedMesh(cordGeo, mat.teakDark, lanternCoords.length);
+  lanternCordsIm.name = 'lantern_cords_instanced';
+  const lanternBulbsIm = new THREE.InstancedMesh(bulbGeo, mat.lanternGlow, lanternCoords.length);
+  lanternBulbsIm.name = 'lantern_bulbs_instanced';
+  lanternCordsIm.frustumCulled = false;
+  lanternBulbsIm.frustumCulled = false;
+  group.add(lanternCordsIm, lanternBulbsIm);
+
+  const lanternDummy = new THREE.Object3D();
+  const updateDynamicInstances = (elapsed: number) => {
+    const angle = Math.sin(elapsed * 2.1) * 0.1;
+    for (let i = 0; i < lanternCoords.length; i++) {
+      const [lx, ly, lz] = lanternCoords[i];
+      lanternDummy.position.set(lx, ly, lz);
+      lanternDummy.rotation.set(0, 0, angle);
+      lanternDummy.scale.setScalar(1);
+      lanternDummy.updateMatrix();
+      lanternCordsIm.setMatrixAt(i, lanternDummy.matrix);
+      lanternBulbsIm.setMatrixAt(i, lanternDummy.matrix);
+    }
+    lanternCordsIm.instanceMatrix.needsUpdate = true;
+    lanternBulbsIm.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < doorPivots.length; i++) {
+      const p = doorPivots[i];
+      lanternDummy.position.set(p.position.x, p.position.y, p.position.z);
+      lanternDummy.rotation.set(0, 0, 0);
+      lanternDummy.scale.setScalar(1);
+      lanternDummy.updateMatrix();
+      doorFrameIm.setMatrixAt(i, lanternDummy.matrix);
+      lanternDummy.position.y = p.position.y + 0.04;
+      lanternDummy.updateMatrix();
+      doorGlassIm.setMatrixAt(i, lanternDummy.matrix);
+    }
+    doorFrameIm.instanceMatrix.needsUpdate = true;
+    doorGlassIm.instanceMatrix.needsUpdate = true;
+  };
+  updateDynamicInstances(0);
 
   // Warm tungsten interior & porch lights (physical units for cozy dusk/night glow)
   const interiorLight = new THREE.PointLight(0xffcb78, 0, 18, 1.45);
@@ -493,6 +543,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     interiorLight.intensity = g * 20.0;
     porchLight.intensity = g * 12.0 * flicker;
     dockPorchLight.intensity = g * 10.5 * flicker;
+    updateDynamicInstances(elapsed);
   };
 
   const setStop = (stop: BoatStop) => {
@@ -514,8 +565,12 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     dispose: () => {
       gangplankGeo.dispose();
       wheelRimGeo.dispose();
-      wheelSpokeGeo.dispose();
-      wheelSpoke2Geo.dispose();
+      wheelSpokesGeo.dispose();
+      doorFrameGeo.dispose();
+      doorGlassGeo.dispose();
+      drawerGeo.dispose();
+      cordGeo.dispose();
+      bulbGeo.dispose();
       signTex.dispose();
       signMat.dispose();
       signGeo.dispose();

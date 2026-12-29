@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { InteractionZone, WorldCollider } from '../../../shared/collision';
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from '../geometryMerge';
 import { createSignTexture, type MaterialPalette } from '../textures';
@@ -29,14 +30,30 @@ export function buildWholesaler(mat: MaterialPalette, ox = 18.5, oy = 0, oz = -5
   sign.position.set(-0.5, 5.0, 2.55);
   group.add(sign);
 
-  // Separate moving goods lift (elevator)
+  // Separate moving goods lift (elevator) merged into 1 vertex-colored draw call
   const liftPivot = new THREE.Group();
   liftPivot.name = 'goods_lift_platform';
   liftPivot.position.set(2.35, 0.35, 0.6);
-  const deck = new THREE.Mesh(createBox(1.55, 0.14, 1.85), mat.awningAmber);
-  const crate = new THREE.Mesh(createBox(0.7, 0.55, 0.7), mat.crateWood);
-  crate.position.set(0, 0.35, 0);
-  liftPivot.add(deck, crate);
+  const deckGeo = createBox(1.55, 0.14, 1.85).toNonIndexed();
+  const crateGeo = createBox(0.7, 0.55, 0.7).toNonIndexed();
+  crateGeo.translate(0, 0.35, 0);
+  const fillCol = (g: THREE.BufferGeometry, c: THREE.Color) => {
+    const n = g.getAttribute('position').count;
+    const arr = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      arr[i * 3] = c.r;
+      arr[i * 3 + 1] = c.g;
+      arr[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  };
+  fillCol(deckGeo, mat.awningAmber.color);
+  fillCol(crateGeo, mat.crateWood.color);
+  const liftGeo = mergeGeometries([deckGeo, crateGeo], false)!;
+  deckGeo.dispose();
+  crateGeo.dispose();
+  const liftMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.85 });
+  liftPivot.add(new THREE.Mesh(liftGeo, liftMat));
   group.add(liftPivot);
 
   const movingParts: MovingPart[] = [
@@ -73,6 +90,8 @@ export function buildWholesaler(mat: MaterialPalette, ox = 18.5, oy = 0, oz = -5
     colliders,
     interactions,
     dispose: () => {
+      liftGeo.dispose();
+      liftMat.dispose();
       signTex.dispose();
       signMat.dispose();
     },

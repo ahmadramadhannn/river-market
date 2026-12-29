@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { InteractionZone, WorldCollider } from '../../../shared/collision';
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from '../geometryMerge';
 import { createSignTexture, type MaterialPalette } from '../textures';
@@ -35,6 +36,8 @@ export function buildHouse(mat: MaterialPalette, ox = -8.5, oy = 0, oz = -6.2): 
     { name: 'roof_l', geometry: createBox(4.35, 0.18, 6.2), material: mat.terracottaRoof, position: [-1.7, 4.25, 0.1], rotation: [0, 0, 0.42] },
     { name: 'roof_r', geometry: createBox(4.35, 0.18, 6.2), material: mat.terracottaRoof, position: [1.7, 4.25, 0.1], rotation: [0, 0, -0.42] },
     { name: 'roof_ridge', geometry: createBox(0.32, 0.24, 6.3), material: mat.teakDark, position: [0, 5.1, 0.1] },
+    // Static warm porch lamp shade merged into baked world
+    { name: 'porch_lamp_shade', geometry: new THREE.ConeGeometry(0.28, 0.24, 8), material: mat.lampShade, position: [0, 3.15, 2.75] },
   ];
 
   group.add(buildMergedStaticGroup('house_static', staticParts, false));
@@ -66,13 +69,17 @@ export function buildHouse(mat: MaterialPalette, ox = -8.5, oy = 0, oz = -6.2): 
     currentValue: 0,
   });
 
-  // Spinning ceiling fan inside
+  // Spinning ceiling fan inside (merged cross-blades = 1 draw call)
   const fanPivot = new THREE.Group();
   fanPivot.name = 'house_ceiling_fan';
   fanPivot.position.set(0, 3.35, -0.2);
-  const blade1 = new THREE.Mesh(createBox(1.9, 0.04, 0.18), mat.teakDark);
-  const blade2 = new THREE.Mesh(createBox(0.18, 0.04, 1.9), mat.teakDark);
-  fanPivot.add(blade1, blade2);
+  const b1 = createBox(1.9, 0.04, 0.18).toNonIndexed();
+  const b2 = createBox(0.18, 0.04, 1.9).toNonIndexed();
+  const fanGeo = mergeGeometries([b1, b2], false)!;
+  b1.dispose();
+  b2.dispose();
+  const fanMesh = new THREE.Mesh(fanGeo, mat.teakDark);
+  fanPivot.add(fanMesh);
   fanPivot.userData.skipReflection = true;
   group.add(fanPivot);
   movingParts.push({
@@ -99,12 +106,6 @@ export function buildHouse(mat: MaterialPalette, ox = -8.5, oy = 0, oz = -6.2): 
     openValue: -0.9,
     currentValue: -0.9,
   });
-
-  // Lamp shade glowing warm
-  const lamp = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.24, 8), mat.lampShade);
-  lamp.position.set(0, 3.15, 2.75);
-  lamp.userData.skipReflection = true;
-  group.add(lamp);
 
   const colliders: WorldCollider[] = [
     { id: 'house_back', label: 'House back wall', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: ox - 3.1, maxX: ox + 3.1, minZ: oz - 2.45, maxZ: oz - 2.05, minY: 0, maxY: 4.5 } },
@@ -152,6 +153,7 @@ export function buildHouse(mat: MaterialPalette, ox = -8.5, oy = 0, oz = -6.2): 
     colliders,
     interactions,
     dispose: () => {
+      fanGeo.dispose();
       signTex.dispose();
       signMat.dispose();
     },
