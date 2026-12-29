@@ -1286,14 +1286,15 @@ export class RiverMarketEngine {
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
 
-    // Distance-based prop culling (interior shelf goods & distant dock crates)
-    this.world.updateLod(camX, camZ, this.boatZ);
-
-    this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
-
-    // Update frustum for culling off-screen character animation
+    // Refresh camera world matrix + frustum before culling minimarket interior & NPC animation
+    this.camera.updateMatrixWorld();
     _projScreen.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreen);
+
+    // Frustum + occlusion culling for minimarket interior (plus foliage LOD)
+    this.world.updateLod(camX, camZ, this.camera, _frustum);
+
+    this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
 
     let npcHigh = 0;
     let npcMed = 0;

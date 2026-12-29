@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { InteractionZone, WorldCollider } from '../../../shared/collision';
 import type { BoatStop } from '../../../shared/types';
+import type { InstancedBoxSpec } from '../baking';
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from '../geometryMerge';
 import { createSignTexture, type MaterialPalette } from '../textures';
 
@@ -156,6 +157,14 @@ export function buildShopBoatInteractions(ox: number, oz: number, stop: BoatStop
   ];
 }
 
+export const SHOP_BOAT_POST_BOXES: InstancedBoxSpec[] = [
+  ...([-5.6, -2.4, 2.4, 5.6] as number[]).map((x) => ({ x, y: 0.72, z: 3.68, w: 0.22, h: 0.48, d: 0.22 })),
+  ...([-6.15, -1.88, 1.88, 6.15] as number[]).flatMap((x) => [
+    { x, y: 2.08, z: -3.0, w: 0.26, h: 3.15, d: 0.26 },
+    { x, y: 2.08, z: 2.7, w: 0.26, h: 3.15, d: 0.26 },
+  ]),
+];
+
 /**
  * Spacious walk-in floating minimarket barge ("MINIMARKET APUNG").
  * Centered at (ox, oy, oz) -> local Y deck floor top sits at world y = 0.15
@@ -166,7 +175,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   group.name = 'shop_boat';
   group.position.set(ox, oy, oz);
 
-  const staticParts: StaticPartSpec[] = [
+  const exteriorParts: StaticPartSpec[] = [
     // Heavy double-wide barge hull & flared bow/stern
     { name: 'hull_bottom', geometry: createBox(13.6, 0.52, 7.6), material: mat.boatHull, position: [0, 0.0, 0] },
     { name: 'hull_trim_w', geometry: createBox(0.35, 0.62, 7.8), material: mat.teakDark, position: [-6.95, 0.16, 0] },
@@ -181,14 +190,6 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
 
     // Exterior timber boardwalk deck (porch + river boarding landing)
     { name: 'deck_outer', geometry: createBox(13.8, 0.14, 7.8), material: mat.teakMid, position: [0, 0.43, 0] },
-    // Crisp interior tiled minimarket floor (slightly proud of outer deck)
-    { name: 'floor_tiles', geometry: createBox(12.2, 0.06, 5.7), material: mat.tileFloor, position: [0, 0.51, -0.15] },
-
-    // Mooring bollards along river edge so paddle boats tie up cleanly
-    { name: 'bollard_w1', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [-5.6, 0.72, 3.68] },
-    { name: 'bollard_w2', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [-2.4, 0.72, 3.68] },
-    { name: 'bollard_e1', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [2.4, 0.72, 3.68] },
-    { name: 'bollard_e2', geometry: createBox(0.22, 0.48, 0.22), material: mat.teakDark, position: [5.6, 0.72, 3.68] },
 
     // Outer deck safety railings (leaving wide openings at dock gangplank & village boarding deck)
     { name: 'rail_w', geometry: createBox(0.14, 0.78, 7.4), material: mat.teakDark, position: [-6.75, 0.88, 0] },
@@ -210,12 +211,6 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     { name: 'wall_se_low', geometry: createBox(4.3, 1.05, 0.22), material: mat.plasterWarm, position: [4.0, 1.02, 2.7] },
     { name: 'wall_se_top', geometry: createBox(4.3, 0.42, 0.22), material: mat.awningGreen, position: [4.0, 3.4, 2.7] },
 
-    // Structural timber columns around perimeter & wide doorway jambs (proud of walls to prevent z-fighting)
-    ...([-6.15, -1.88, 1.88, 6.15] as number[]).flatMap((px) => [
-      { name: `col_n_${px}`, geometry: createBox(0.26, 3.15, 0.26), material: mat.teakDark, position: [px, 2.08, -3.0] as [number, number, number] },
-      { name: `col_s_${px}`, geometry: createBox(0.26, 3.15, 0.26), material: mat.teakDark, position: [px, 2.08, 2.7] as [number, number, number] },
-    ]),
-
     // High gabled terracotta roof with wide eaves
     { name: 'roof_ridge', geometry: createBox(14.5, 0.2, 0.34), material: mat.teakDark, position: [0, 4.72, -0.15] },
     { name: 'roof_n', geometry: createBox(14.6, 0.14, 4.55), material: mat.terracottaRoof, position: [0, 4.12, -2.25], rotation: [-0.27, 0, 0] },
@@ -224,12 +219,16 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     { name: 'fascia_s', geometry: createBox(14.4, 0.32, 0.12), material: mat.awningGreen, position: [0, 3.45, 4.05] },
     { name: 'fascia_n_trim', geometry: createBox(14.4, 0.1, 0.14), material: mat.awningAmber, position: [0, 3.26, -4.35] },
     { name: 'fascia_s_trim', geometry: createBox(14.4, 0.1, 0.14), material: mat.awningAmber, position: [0, 3.26, 4.05] },
+  ];
 
+  const interiorParts: StaticPartSpec[] = [
+    // Crisp interior tiled minimarket floor (slightly proud of outer deck)
+    { name: 'floor_tiles', geometry: createBox(12.2, 0.06, 5.7), material: mat.tileFloor, position: [0, 0.51, -0.15] },
     // Warm interior ceiling strip lights
     { name: 'light_strip_w', geometry: createBox(3.4, 0.08, 0.26), material: mat.lampShade, position: [-2.8, 3.65, -0.15] },
     { name: 'light_strip_e', geometry: createBox(3.4, 0.08, 0.26), material: mat.lampShade, position: [2.8, 3.65, -0.15] },
 
-    // ─── INTERIOR MINIMARKET FIXTURES (spacious aisles for 4+ customers!) ───
+    // INTERIOR MINIMARKET FIXTURES (spacious aisles for 4+ customers!)
     // 1. Checkout counter & POS register desk
     { name: 'checkout_body', geometry: createBox(2.15, 0.94, 0.62), material: mat.teakLight, position: [3.45, 1.01, -1.25] },
     { name: 'checkout_top', geometry: createBox(2.3, 0.08, 0.74), material: mat.teakDark, position: [3.45, 1.5, -1.25] },
@@ -329,6 +328,8 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   group.add(stockIm);
 
   let shelfPropsVisible = true;
+  let interiorStaticRoot: THREE.Group | null = null;
+  const interiorToggleObjects: THREE.Object3D[] = [];
   let shownStockCount = totalStockSlots;
   const stockDisposables: Array<{ dispose: () => void }> = [stockGeo, stockMat];
   const slotDummy = new THREE.Object3D();
@@ -369,15 +370,23 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     packStockInstances(boatQuantities);
   };
 
+  const applyShelfVisibility = () => {
+    if (interiorStaticRoot) interiorStaticRoot.visible = shelfPropsVisible;
+    for (const obj of interiorToggleObjects) obj.visible = shelfPropsVisible;
+    stockIm.visible = shelfPropsVisible && shownStockCount > 0;
+  };
+
   const setShelfPropsVisible = (visible: boolean) => {
     if (shelfPropsVisible === visible) return;
     shelfPropsVisible = visible;
-    stockIm.visible = shelfPropsVisible && shownStockCount > 0;
+    applyShelfVisibility();
   };
 
   const areShelfPropsVisible = () => shelfPropsVisible;
 
-  group.add(buildMergedStaticGroup('shop_boat_static', staticParts, false));
+  const exteriorStaticRoot = buildMergedStaticGroup('shop_boat_exterior_static', exteriorParts, false);
+  interiorStaticRoot = buildMergedStaticGroup('shop_boat_interior_static', interiorParts, false);
+  group.add(exteriorStaticRoot, interiorStaticRoot);
 
   // Painted bold minimarket signs mounted cleanly outside both eaves
   const signTex = createSignTexture('MINIMARKET APUNG', 'FLOATING GROCERIES · FRESH DAILY', '#1b5c58', '#faf7f2', '#e0a943');
@@ -411,6 +420,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const spokes = new THREE.Mesh(wheelSpokesGeo, mat.teakDark);
   helmPivot.add(wheelRim, spokes);
   group.add(helmPivot);
+  interiorToggleObjects.push(helmPivot);
   movingParts.push({
     name: 'helmWheel',
     pivot: helmPivot,
@@ -464,6 +474,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const drawerMesh = new THREE.Mesh(drawerGeo, mat.teakDark);
   drawerPivot.add(drawerMesh);
   group.add(drawerPivot);
+  interiorToggleObjects.push(drawerPivot);
   movingParts.push({
     name: 'cashDrawer',
     pivot: drawerPivot,

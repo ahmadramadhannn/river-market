@@ -1,20 +1,22 @@
 import * as THREE from 'three';
 import { BOAT_DOCK_Z, BOAT_VILLAGE_Z } from '../../shared/calendar';
 import { SpatialGrid, type InteractionZone, type WorldCollider } from '../../shared/collision';
-import { distanceSq2, shouldShowShelfProps } from '../../shared/lod';
 import type { BoatStop } from '../../shared/types';
 import type { BakedOccluderBox, ShadowCasterBox } from '../../shared/baking';
 import {
-  bakeStaticGroupsWithAo,
+  bakeStaticZonesWithAo,
   bakeVertexAoOntoGroup,
+  buildInstancedAtlasBoxes,
   createBakedGroundShadowMesh,
   freezeStaticObject,
+  type InstancedBoxSpec,
 } from './baking';
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from './geometryMerge';
 import { buildInstancedFoliageAndProps } from './models/foliage';
 import { buildHouse } from './models/house';
 import { buildMotorbike } from './models/motorbike';
 import {
+  SHOP_BOAT_POST_BOXES,
   buildShopBoat,
   buildShopBoatColliders,
   buildShopBoatInteractions,
@@ -30,7 +32,7 @@ export interface WorldBuild {
   setBoatVisualStop: (stop: BoatStop) => void;
   syncBoatStock: (boatQuantities: Record<string, number>) => void;
   setNightGlow: (glow: number, elapsed: number) => void;
-  updateLod: (camX: number, camZ: number, boatZ: number) => void;
+  updateLod: (camX: number, camZ: number, camera: THREE.Camera, frustum: THREE.Frustum) => void;
   areShelfPropsVisible: () => boolean;
   grids: Record<BoatStop, SpatialGrid>;
   interactionsByStop: Record<BoatStop, InteractionZone[]>;
@@ -43,6 +45,100 @@ export interface WorldBuild {
   dispose: () => void;
 }
 
+interface BlockBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function segmentHitsBox(
+  cx: number,
+  cy: number,
+  cz: number,
+  px: number,
+  py: number,
+  pz: number,
+  box: BlockBox
+): boolean {
+  let tMin = 0.0005;
+  let tMax = 0.9995;
+  const dx = px - cx;
+  const dy = py - cy;
+  const dz = pz - cz;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (cx < box.minX || cx > box.maxX) return false;
+  } else {
+    let t1 = (box.minX - cx) / dx;
+    let t2 = (box.maxX - cx) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+  if (Math.abs(dy) < 1e-8) {
+    if (cy < box.minY || cy > box.maxY) return false;
+  } else {
+    let t1 = (box.minY - cy) / dy;
+    let t2 = (box.maxY - cy) / dy;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+  if (Math.abs(dz) < 1e-8) {
+    if (cz < box.minZ || cz > box.maxZ) return false;
+  } else {
+    let t1 = (box.minZ - cz) / dz;
+    let t2 = (box.maxZ - cz) / dz;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+  return true;
+}
+
+// Minimarket interior bounds/blocks in boat-local coordinates (walls, roof, posts)
+const BOAT_INTERIOR_LOCAL_MIN = new THREE.Vector3(-6.15, 0.46, -3.0);
+const BOAT_INTERIOR_LOCAL_MAX = new THREE.Vector3(6.15, 3.7, 2.7);
+
+const BOAT_INTERIOR_BLOCKER_LOCALS: BlockBox[] = (() => {
+  const boxes: BlockBox[] = [
+    { minX: -6.26, maxX: -6.04, minY: 0.495, maxY: 1.545, minZ: -3.025, maxZ: 2.725 },
+    { minX: 6.04, maxX: 6.26, minY: 0.495, maxY: 1.545, minZ: -3.025, maxZ: 2.725 },
+    { minX: -6.15, maxX: -1.85, minY: 0.495, maxY: 1.545, minZ: -3.11, maxZ: -2.89 },
+    { minX: 1.85, maxX: 6.15, minY: 0.495, maxY: 1.545, minZ: -3.11, maxZ: -2.89 },
+    { minX: -6.15, maxX: -1.85, minY: 0.495, maxY: 1.545, minZ: 2.59, maxZ: 2.81 },
+    { minX: 1.85, maxX: 6.15, minY: 0.495, maxY: 1.545, minZ: 2.59, maxZ: 2.81 },
+    { minX: -6.26, maxX: -6.04, minY: 3.19, maxY: 3.61, minZ: -3.025, maxZ: 2.725 },
+    { minX: 6.04, maxX: 6.26, minY: 3.19, maxY: 3.61, minZ: -3.025, maxZ: 2.725 },
+    { minX: -6.15, maxX: -1.85, minY: 3.19, maxY: 3.61, minZ: -3.11, maxZ: -2.89 },
+    { minX: 1.85, maxX: 6.15, minY: 3.19, maxY: 3.61, minZ: -3.11, maxZ: -2.89 },
+    { minX: -6.15, maxX: -1.85, minY: 3.19, maxY: 3.61, minZ: 2.59, maxZ: 2.81 },
+    { minX: 1.85, maxX: 6.15, minY: 3.19, maxY: 3.61, minZ: 2.59, maxZ: 2.81 },
+    { minX: -7.3, maxX: 7.3, minY: 3.42, maxY: 4.82, minZ: -4.42, maxZ: 4.22 },
+  ];
+  for (const px of [-6.15, -1.88, 1.88, 6.15]) {
+    for (const pz of [-3.0, 2.7]) {
+      boxes.push({ minX: px - 0.13, maxX: px + 0.13, minY: 0.505, maxY: 3.655, minZ: pz - 0.13, maxZ: pz + 0.13 });
+    }
+  }
+  return boxes;
+})();
+
+const BOAT_INTERIOR_SAMPLES: Array<[number, number, number]> = (() => {
+  const xs = [0, -1.35, 1.35, -2.7, 2.7, -4.05, 4.05, -5.4, 5.4];
+  const ys = [1.9, 2.5, 1.4, 3.1, 0.85];
+  const zs = [-0.2, -1.4, 1.0, -2.4, 2.1];
+  const pts: Array<[number, number, number]> = [];
+  for (const x of xs) for (const y of ys) for (const z of zs) pts.push([x, y, z]);
+  return pts;
+})();
+
 export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   const root = new THREE.Group();
   root.name = 'river_world_root';
@@ -54,37 +150,55 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   const movingParts: MovingPart[] = [];
   const disposers: Array<() => void> = [];
 
-  // Terrain, widened river channel (z = 1.2..20.0), dock, road, opposite bank hills
-  const terrainParts: StaticPartSpec[] = [
+  // Terrain, widened river channel (z = 1.2..20.0), dock, road, opposite bank hills.
+  // Split into independently frustum-culled zones instead of one map-wide batch.
+  const terrainNearParts: StaticPartSpec[] = [
     // Main village bank (z <= 1.2)
     { name: 'bank_main', geometry: createBox(120, 1.0, 48), material: mat.grass, position: [0, -0.5, -23.0] },
     // Gentle mud embankment slope to river
     { name: 'bank_slope', geometry: createBox(120, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 0.9], rotation: [0.35, 0, 0] },
+    // Dirt village paths connecting dock, house, warehouse, motorbike, balai, and neighbors
+    { name: 'path_dock_road', geometry: createBox(3.8, 0.06, 9.2), material: mat.dirt, position: [-0.8, 0.02, -6.2] },
+    { name: 'path_village_west', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [-14, 0.02, -2.5] },
+    { name: 'path_village_east', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [14, 0.02, -2.5] },
+  ];
+  root.add(buildMergedStaticGroup('terrain_near_static', terrainNearParts, false));
+
+  const terrainRoadParts: StaticPartSpec[] = [
+    // Riverside village road running east-west through the kampung
+    { name: 'road_main', geometry: createBox(118, 0.08, 4.8), material: mat.asphalt, position: [0, 0.02, -13.2] },
+  ];
+  root.add(buildMergedStaticGroup('terrain_road_static', terrainRoadParts, false));
+
+  const dockParts: StaticPartSpec[] = [
+    // Wide wooden pier/dock leading straight onto the spacious floating minimarket
+    { name: 'dock_deck', geometry: createBox(16.6, 0.16, 4.2), material: mat.teakMid, position: [0, 0.06, -0.35] },
+    { name: 'dock_edge_front', geometry: createBox(16.8, 0.18, 0.22), material: mat.teakDark, position: [0, 0.09, 1.78] },
+    // Home dock departure bell cap & brass dome atop the instanced timber bell post
+    { name: 'dock_bell_cap', geometry: createBox(0.32, 0.12, 0.32), material: mat.awningAmber, position: [-2.6, 1.46, 1.4] },
+    { name: 'dock_bell_brass', geometry: createBox(0.2, 0.22, 0.2), material: mat.lampShade, position: [-2.6, 1.25, 1.4] },
+  ];
+  root.add(buildMergedStaticGroup('dock_static', dockParts, false));
+
+  const terrainFarParts: StaticPartSpec[] = [
     // Opposite riverbank (z >= 20.0)
     { name: 'bank_far', geometry: createBox(130, 1.2, 36), material: mat.grass, position: [0, -0.45, 38.0] },
     { name: 'bank_far_slope', geometry: createBox(130, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 20.2], rotation: [-0.35, 0, 0] },
     { name: 'hill_far_1', geometry: createBox(34, 4.8, 18), material: mat.grass, position: [-26, 2.0, 39], rotation: [0, 0.2, 0] },
     { name: 'hill_far_2', geometry: createBox(38, 5.8, 20), material: mat.grass, position: [18, 2.5, 42], rotation: [0, -0.18, 0] },
     { name: 'hill_far_3', geometry: createBox(30, 4.2, 16), material: mat.grass, position: [-4, 1.8, 43], rotation: [0, 0.08, 0] },
-    // Riverside village road running east-west through the kampung
-    { name: 'road_main', geometry: createBox(118, 0.08, 4.8), material: mat.asphalt, position: [0, 0.02, -13.2] },
-    // Dirt village paths connecting dock, house, warehouse, motorbike, balai, and neighbors
-    { name: 'path_dock_road', geometry: createBox(3.8, 0.06, 9.2), material: mat.dirt, position: [-0.8, 0.02, -6.2] },
-    { name: 'path_village_west', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [-14, 0.02, -2.5] },
-    { name: 'path_village_east', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [14, 0.02, -2.5] },
-    // Wide wooden pier/dock leading straight onto the spacious floating minimarket
-    { name: 'dock_deck', geometry: createBox(16.6, 0.16, 4.2), material: mat.teakMid, position: [0, 0.06, -0.35] },
-    { name: 'dock_edge_front', geometry: createBox(16.8, 0.18, 0.22), material: mat.teakDark, position: [0, 0.09, 1.78] },
-    // Dock pilings driven into river
-    ...([-7.8, -4.4, -2.2, 2.2, 4.4, 7.8] as number[]).map((px) => ({
-      name: `piling_${px}`,
-      geometry: createBox(0.28, 1.6, 0.28),
-      material: mat.teakDark,
-      position: [px, -0.25, 1.55] as [number, number, number],
-    })),
   ];
+  root.add(buildMergedStaticGroup('terrain_far_static', terrainFarParts, false));
 
-  root.add(buildMergedStaticGroup('river_terrain_static', terrainParts, false));
+  // Dock pilings driven into river (instanced with other repeated timber posts)
+  const dockPilings: InstancedBoxSpec[] = ([-7.8, -4.4, -2.2, 2.2, 4.4, 7.8] as number[]).map((px) => ({
+    x: px,
+    y: -0.25,
+    z: 1.55,
+    w: 0.28,
+    h: 1.6,
+    d: 0.28,
+  }));
 
   // Shared riverbank & dock edge water colliders
   const baseColliders: WorldCollider[] = [
@@ -252,38 +366,79 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     }
   }
 
-  const bakedAtlas = { material: mat.atlasMaterial, tiles: mat.atlasTiles };
+  const bakedAtlas = {
+    material: mat.atlasMaterial,
+    tiles: mat.atlasTiles,
+    solidTile: mat.atlasSolidTile,
+  };
 
-  // Merge terrain + house + warehouse + wholesaler + village static groups into batched draw calls
-  const staticBake = bakeStaticGroupsWithAo(
+  // Bake each static building/zone into its own culled batch group (never one map-wide batch)
+  const staticBake = bakeStaticZonesWithAo(
     root,
-    new Set([
-      'river_terrain_static',
+    [
+      'terrain_near_static',
+      'terrain_road_static',
+      'dock_static',
+      'terrain_far_static',
+      ...village.staticZoneNames,
       'house_static',
       'warehouse_static',
       'wholesaler_static',
-      'village_static',
-    ]),
+      'motorbike_static',
+    ],
     worldOccluders,
     bakedAtlas
   );
   disposers.push(staticBake.dispose);
 
-  // Bake local-space contact AO onto the movable floating minimarket barge interior
-  const boatStatic = shopBoat.group.getObjectByName('shop_boat_static');
-  if (boatStatic instanceof THREE.Group) {
-    const boatOccluders: BakedOccluderBox[] = [
-      // Overhead gabled roof canopy creates subtle cozy interior shade
-      { minX: -7.1, maxX: 7.1, minY: 3.35, maxY: 4.75, minZ: -4.2, maxZ: 3.9, strength: 0.18 },
-      // Checkout counter & gondolas cast subtle seam AO on tiled floor
-      { minX: 2.3, maxX: 4.6, minY: 0.5, maxY: 1.55, minZ: -1.62, maxZ: -0.88, strength: 0.2 },
-      { minX: -3.22, maxX: -2.48, minY: 0.5, maxY: 1.95, minZ: -1.45, maxZ: 1.05, strength: 0.18 },
-      { minX: 0.28, maxX: 1.02, minY: 0.5, maxY: 1.95, minZ: -1.45, maxZ: 1.05, strength: 0.18 },
-      { minX: -5.98, maxX: -5.06, minY: 0.5, maxY: 1.55, minZ: -2.05, maxZ: 1.65, strength: 0.18 },
-      { minX: 5.12, maxX: 5.98, minY: 0.5, maxY: 2.6, minZ: 0.08, maxZ: 2.5, strength: 0.2 },
-    ];
-    disposers.push(bakeVertexAoOntoGroup(boatStatic, boatOccluders, 0.54, bakedAtlas));
-    freezeStaticObject(boatStatic);
+  // Repeated timber dockside/village posts in one InstancedMesh (posts, stilts, pilings, lamps)
+  const worldPosts = buildInstancedAtlasBoxes(
+    'world_posts_instanced',
+    [...dockPilings, ...village.postBoxes],
+    mat.teakDark,
+    bakedAtlas,
+    worldOccluders,
+    { floorY: 0.02, contactHeight: 0.9, minAo: 0.56 }
+  );
+  if (worldPosts) {
+    root.add(worldPosts.mesh);
+    disposers.push(worldPosts.dispose);
+  }
+
+  // Bake local-space contact AO onto the movable floating minimarket barge (exterior & interior
+  // stay separate so the interior can be hidden independently when fully unseen)
+  const boatOccluders: BakedOccluderBox[] = [
+    // Overhead gabled roof canopy creates subtle cozy interior shade
+    { minX: -7.1, maxX: 7.1, minY: 3.35, maxY: 4.75, minZ: -4.2, maxZ: 3.9, strength: 0.18 },
+    // Checkout counter & gondolas cast subtle seam AO on tiled floor
+    { minX: 2.3, maxX: 4.6, minY: 0.5, maxY: 1.55, minZ: -1.62, maxZ: -0.88, strength: 0.2 },
+    { minX: -3.22, maxX: -2.48, minY: 0.5, maxY: 1.95, minZ: -1.45, maxZ: 1.05, strength: 0.18 },
+    { minX: 0.28, maxX: 1.02, minY: 0.5, maxY: 1.95, minZ: -1.45, maxZ: 1.05, strength: 0.18 },
+    { minX: -5.98, maxX: -5.06, minY: 0.5, maxY: 1.55, minZ: -2.05, maxZ: 1.65, strength: 0.18 },
+    { minX: 5.12, maxX: 5.98, minY: 0.5, maxY: 2.6, minZ: 0.08, maxZ: 2.5, strength: 0.2 },
+  ];
+  const boatExterior = shopBoat.group.getObjectByName('shop_boat_exterior_static');
+  const boatInterior = shopBoat.group.getObjectByName('shop_boat_interior_static');
+  if (boatExterior instanceof THREE.Group) {
+    disposers.push(bakeVertexAoOntoGroup(boatExterior, boatOccluders, 0.54, bakedAtlas));
+    freezeStaticObject(boatExterior);
+  }
+  if (boatInterior instanceof THREE.Group) {
+    disposers.push(bakeVertexAoOntoGroup(boatInterior, boatOccluders, 0.54, bakedAtlas));
+    freezeStaticObject(boatInterior);
+  }
+
+  const boatPosts = buildInstancedAtlasBoxes(
+    'shop_boat_posts_instanced',
+    SHOP_BOAT_POST_BOXES,
+    mat.teakDark,
+    bakedAtlas,
+    boatOccluders,
+    { floorY: 0.54, contactHeight: 0.72, minAo: 0.64 }
+  );
+  if (boatPosts) {
+    shopBoat.group.add(boatPosts.mesh);
+    disposers.push(boatPosts.dispose);
   }
 
   // Single baked ground contact-shadow mesh across BOTH riverbanks (1 draw call total!)
@@ -298,10 +453,122 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   // Freeze static foliage parent transform
   freezeStaticObject(foliage.group);
 
-  const updateLod = (camX: number, camZ: number, boatZ: number) => {
-    const boatDistSq = distanceSq2(camX, camZ, 0, boatZ);
-    const showShelves = shouldShowShelfProps(boatDistSq, shopBoat.areShelfPropsVisible());
-    shopBoat.setShelfPropsVisible(showShelves);
+  // Interior visibility: show unless outside frustum OR every interior sample is occluded by
+  // world buildings or the barge's own walls/roof/columns.
+  const worldBlockers: BlockBox[] = worldOccluders.map((o) => ({
+    minX: o.minX,
+    maxX: o.maxX,
+    minY: o.minY,
+    maxY: o.maxY,
+    minZ: o.minZ,
+    maxZ: o.maxZ,
+  }));
+  const boatBlockersWorld: BlockBox[] = BOAT_INTERIOR_BLOCKER_LOCALS.map((b) => ({ ...b }));
+  const invBoatMatrix = new THREE.Matrix4();
+  const camLocal = new THREE.Vector3();
+  const tmpWorld = new THREE.Vector3();
+  const interiorWorldBox = new THREE.Box3();
+
+  const transformLocalBox = (matrix: THREE.Matrix4, box: BlockBox, out: BlockBox): void => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < 8; i++) {
+      tmpWorld.set(
+        i & 1 ? box.maxX : box.minX,
+        i & 2 ? box.maxY : box.minY,
+        i & 4 ? box.maxZ : box.minZ
+      );
+      tmpWorld.applyMatrix4(matrix);
+      if (tmpWorld.x < minX) minX = tmpWorld.x;
+      if (tmpWorld.x > maxX) maxX = tmpWorld.x;
+      if (tmpWorld.y < minY) minY = tmpWorld.y;
+      if (tmpWorld.y > maxY) maxY = tmpWorld.y;
+      if (tmpWorld.z < minZ) minZ = tmpWorld.z;
+      if (tmpWorld.z > maxZ) maxZ = tmpWorld.z;
+    }
+    out.minX = minX;
+    out.maxX = maxX;
+    out.minY = minY;
+    out.maxY = maxY;
+    out.minZ = minZ;
+    out.maxZ = maxZ;
+  };
+
+  const interiorLocalBox: BlockBox = {
+    minX: BOAT_INTERIOR_LOCAL_MIN.x,
+    maxX: BOAT_INTERIOR_LOCAL_MAX.x,
+    minY: BOAT_INTERIOR_LOCAL_MIN.y,
+    maxY: BOAT_INTERIOR_LOCAL_MAX.y,
+    minZ: BOAT_INTERIOR_LOCAL_MIN.z,
+    maxZ: BOAT_INTERIOR_LOCAL_MAX.z,
+  };
+  const interiorWorldBlock: BlockBox = { ...interiorLocalBox };
+
+  const isBoatInteriorVisible = (camera: THREE.Camera, frustum: THREE.Frustum): boolean => {
+    const group = shopBoat.group;
+    group.updateWorldMatrix(true, false);
+    const matrix = group.matrixWorld;
+
+    invBoatMatrix.copy(matrix).invert();
+    camLocal.copy(camera.position).applyMatrix4(invBoatMatrix);
+    if (
+      camLocal.x >= BOAT_INTERIOR_LOCAL_MIN.x &&
+      camLocal.x <= BOAT_INTERIOR_LOCAL_MAX.x &&
+      camLocal.y >= BOAT_INTERIOR_LOCAL_MIN.y &&
+      camLocal.y <= BOAT_INTERIOR_LOCAL_MAX.y &&
+      camLocal.z >= BOAT_INTERIOR_LOCAL_MIN.z &&
+      camLocal.z <= BOAT_INTERIOR_LOCAL_MAX.z
+    ) {
+      return true;
+    }
+
+    transformLocalBox(matrix, interiorLocalBox, interiorWorldBlock);
+    interiorWorldBox.min.set(interiorWorldBlock.minX, interiorWorldBlock.minY, interiorWorldBlock.minZ);
+    interiorWorldBox.max.set(interiorWorldBlock.maxX, interiorWorldBlock.maxY, interiorWorldBlock.maxZ);
+    if (!frustum.intersectsBox(interiorWorldBox)) return false;
+
+    for (let i = 0; i < BOAT_INTERIOR_BLOCKER_LOCALS.length; i++) {
+      transformLocalBox(matrix, BOAT_INTERIOR_BLOCKER_LOCALS[i], boatBlockersWorld[i]);
+    }
+
+    const cx = camera.position.x;
+    const cy = camera.position.y;
+    const cz = camera.position.z;
+    for (let i = 0; i < BOAT_INTERIOR_SAMPLES.length; i++) {
+      const s = BOAT_INTERIOR_SAMPLES[i];
+      tmpWorld.set(s[0], s[1], s[2]).applyMatrix4(matrix);
+      if (!frustum.containsPoint(tmpWorld)) continue;
+      let blocked = false;
+      for (let b = 0; b < worldBlockers.length; b++) {
+        if (segmentHitsBox(cx, cy, cz, tmpWorld.x, tmpWorld.y, tmpWorld.z, worldBlockers[b])) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        for (let b = 0; b < boatBlockersWorld.length; b++) {
+          if (segmentHitsBox(cx, cy, cz, tmpWorld.x, tmpWorld.y, tmpWorld.z, boatBlockersWorld[b])) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) return true;
+    }
+    return false;
+  };
+
+  const updateLod = (
+    camX: number,
+    camZ: number,
+    camera: THREE.Camera,
+    frustum: THREE.Frustum
+  ) => {
+    shopBoat.setShelfPropsVisible(isBoatInteriorVisible(camera, frustum));
     foliage.updateLod(camX, camZ);
   };
 

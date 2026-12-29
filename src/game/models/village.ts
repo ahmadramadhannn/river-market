@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import type { WorldCollider } from '../../../shared/collision';
+import type { InstancedBoxSpec } from '../baking';
 import { buildMergedStaticGroup, createBox, type StaticPartSpec } from '../geometryMerge';
 import { buildCustomerBoatLod } from './customerBoat';
 import { createSignTexture, type MaterialPalette } from '../textures';
 
 export interface VillageBuild {
   group: THREE.Group;
+  staticZoneNames: string[];
+  postBoxes: InstancedBoxSpec[];
   colliders: WorldCollider[];
   villageStopColliders: WorldCollider[];
   villagerSpots: Array<{ x: number; z: number; yaw: number; shirt: string; skin: string; hat: boolean }>;
@@ -14,6 +17,7 @@ export interface VillageBuild {
 
 function addStiltHouse(
   parts: StaticPartSpec[],
+  postBoxes: InstancedBoxSpec[],
   prefix: string,
   cx: number,
   cz: number,
@@ -32,14 +36,16 @@ function addStiltHouse(
   const wallY = deckY + h * 0.5;
   const roofY = deckY + h + 0.35;
 
-  // Four corner stilts + center pilings
+  // Four corner stilts + center pilings (instanced with all other repeated timber posts)
   for (const sx of [-w * 0.42, w * 0.42]) {
     for (const sz of [-d * 0.42, d * 0.42]) {
-      parts.push({
-        name: `${prefix}_stilt_${sx}_${sz}`,
-        geometry: createBox(0.24, stiltH + 0.7, 0.24),
-        material: mat.teakDark,
-        position: [cx + sx, (stiltH - 0.5) * 0.5, cz + sz],
+      postBoxes.push({
+        x: cx + sx,
+        y: (stiltH - 0.5) * 0.5,
+        z: cz + sz,
+        w: 0.24,
+        h: stiltH + 0.7,
+        d: 0.24,
       });
     }
   }
@@ -104,12 +110,24 @@ function addStiltHouse(
   });
 }
 
-function addLampPost(parts: StaticPartSpec[], prefix: string, x: number, z: number, mat: MaterialPalette): void {
-  parts.push(
-    { name: `${prefix}_pole`, geometry: createBox(0.12, 2.75, 0.12), material: mat.teakDark, position: [x, 1.38, z] },
-    { name: `${prefix}_arm`, geometry: createBox(0.5, 0.1, 0.1), material: mat.teakDark, position: [x + 0.22, 2.68, z] },
-    { name: `${prefix}_bulb`, geometry: createBox(0.28, 0.34, 0.28), material: mat.lanternGlow, position: [x + 0.4, 2.45, z] }
+function addLampPost(
+  parts: StaticPartSpec[],
+  postBoxes: InstancedBoxSpec[],
+  prefix: string,
+  x: number,
+  z: number,
+  mat: MaterialPalette
+): void {
+  postBoxes.push(
+    { x, y: 1.38, z, w: 0.12, h: 2.75, d: 0.12 },
+    { x: x + 0.22, y: 2.68, z, w: 0.5, h: 0.1, d: 0.1 }
   );
+  parts.push({
+    name: `${prefix}_bulb`,
+    geometry: createBox(0.28, 0.34, 0.28),
+    material: mat.lanternGlow,
+    position: [x + 0.4, 2.45, z],
+  });
 }
 
 /**
@@ -117,14 +135,27 @@ function addLampPost(parts: StaticPartSpec[], prefix: string, x: number, z: numb
  * neighboring stilt houses on both riverbanks, village gazebo (balai), coffee stall,
  * bamboo fences, lamps, moored sampans, AND the dedicated opposite-bank stopping point
  * ("Halte Desa Seberang") where boatless school kids & families walk onto the floating minimarket.
+ *
+ * Static geometry is grouped into independent building/zone batches (never one map-wide batch)
+ * so every zone can be frustum-culled, while repeated timber posts are instanced separately.
  */
 export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
   const group = new THREE.Group();
   group.name = 'riverside_village';
 
-  const parts: StaticPartSpec[] = [];
   const colliders: WorldCollider[] = [];
   const villageStopColliders: WorldCollider[] = [];
+  const postBoxes: InstancedBoxSpec[] = [];
+
+  const zoneParts = new Map<string, StaticPartSpec[]>();
+  const getZone = (name: string): StaticPartSpec[] => {
+    let arr = zoneParts.get(name);
+    if (!arr) {
+      arr = [];
+      zoneParts.set(name, arr);
+    }
+    return arr;
+  };
 
   // ── 1. NEAR BANK VILLAGE HOUSES (West & East of player's lot) ──
   const nearHouses: Array<{
@@ -175,7 +206,21 @@ function createStiltHouseCollider(
 }
 
   nearHouses.forEach((h, i) => {
-    addStiltHouse(parts, `near_house_${i}`, h.x, h.z, h.w, h.d, h.h, h.wall, h.roof, h.awning, mat, false);
+    addStiltHouse(
+      getZone(`village_near_house_${i}_static`),
+      postBoxes,
+      `near_house_${i}`,
+      h.x,
+      h.z,
+      h.w,
+      h.d,
+      h.h,
+      h.wall,
+      h.roof,
+      h.awning,
+      mat,
+      false
+    );
     colliders.push(
       createStiltHouseCollider(`village_house_${i}`, 'Neighbor house', h.x, h.z, h.w, h.d, h.h, false)
     );
@@ -184,16 +229,19 @@ function createStiltHouseCollider(
   // ── 2. VILLAGE BALAI / PRAYER GAZEBO (West riverside) ──
   const gx = -16.8;
   const gz = -0.9;
-  parts.push(
+  const balaiParts = getZone('village_balai_static');
+  balaiParts.push(
     { name: 'balai_floor', geometry: createBox(3.8, 0.28, 3.2), material: mat.teakMid, position: [gx, 0.16, gz] },
-    { name: 'balai_p1', geometry: createBox(0.2, 2.4, 0.2), material: mat.teakDark, position: [gx - 1.65, 1.4, gz - 1.35] },
-    { name: 'balai_p2', geometry: createBox(0.2, 2.4, 0.2), material: mat.teakDark, position: [gx + 1.65, 1.4, gz - 1.35] },
-    { name: 'balai_p3', geometry: createBox(0.2, 2.4, 0.2), material: mat.teakDark, position: [gx - 1.65, 1.4, gz + 1.35] },
-    { name: 'balai_p4', geometry: createBox(0.2, 2.4, 0.2), material: mat.teakDark, position: [gx + 1.65, 1.4, gz + 1.35] },
     { name: 'balai_roof_n', geometry: createBox(4.5, 0.14, 2.2), material: mat.terracottaRoof, position: [gx, 2.85, gz - 0.85], rotation: [-0.36, 0, 0] },
     { name: 'balai_roof_s', geometry: createBox(4.5, 0.14, 2.2), material: mat.terracottaRoof, position: [gx, 2.85, gz + 0.85], rotation: [0.36, 0, 0] },
     { name: 'balai_lantern', geometry: createBox(0.26, 0.34, 0.26), material: mat.lanternGlow, position: [gx, 2.55, gz] },
     { name: 'balai_bench', geometry: createBox(2.4, 0.12, 0.55), material: mat.bamboo, position: [gx, 0.58, gz - 0.8] }
+  );
+  postBoxes.push(
+    { x: gx - 1.65, y: 1.4, z: gz - 1.35, w: 0.2, h: 2.4, d: 0.2 },
+    { x: gx + 1.65, y: 1.4, z: gz - 1.35, w: 0.2, h: 2.4, d: 0.2 },
+    { x: gx - 1.65, y: 1.4, z: gz + 1.35, w: 0.2, h: 2.4, d: 0.2 },
+    { x: gx + 1.65, y: 1.4, z: gz + 1.35, w: 0.2, h: 2.4, d: 0.2 }
   );
   colliders.push({
     id: 'village_balai',
@@ -206,12 +254,15 @@ function createStiltHouseCollider(
   // ── 3. ROADSIDE WARUNG KOPI BENCH NOOK (between player house & balai) ──
   const wx = -11.4;
   const wz = -1.3;
-  parts.push(
+  const kopiParts = getZone('village_kopi_static');
+  kopiParts.push(
     { name: 'kopi_counter', geometry: createBox(2.2, 0.88, 0.65), material: mat.bamboo, position: [wx, 0.44, wz] },
-    { name: 'kopi_post_l', geometry: createBox(0.14, 2.2, 0.14), material: mat.teakDark, position: [wx - 1.0, 1.1, wz] },
-    { name: 'kopi_post_r', geometry: createBox(0.14, 2.2, 0.14), material: mat.teakDark, position: [wx + 1.0, 1.1, wz] },
     { name: 'kopi_awning', geometry: createBox(2.6, 0.1, 1.4), material: mat.awningAmber, position: [wx, 2.2, wz + 0.35], rotation: [0.22, 0, 0] },
     { name: 'kopi_bench', geometry: createBox(1.8, 0.42, 0.42), material: mat.teakMid, position: [wx, 0.21, wz + 0.9] }
+  );
+  postBoxes.push(
+    { x: wx - 1.0, y: 1.1, z: wz, w: 0.14, h: 2.2, d: 0.14 },
+    { x: wx + 1.0, y: 1.1, z: wz, w: 0.14, h: 2.2, d: 0.14 }
   );
   colliders.push({
     id: 'village_kopi',
@@ -222,12 +273,17 @@ function createStiltHouseCollider(
   });
 
   // ── 4. VILLAGE LANE WOODEN FENCES & STREET LAMPS ──
+  const westPropsParts = getZone('village_near_west_props_static');
+  const eastPropsParts = getZone('village_near_east_props_static');
   for (const fx of [-22, -13.5, 13.8, 22.8, 30.2]) {
-    parts.push(
-      { name: `fence_post_a_${fx}`, geometry: createBox(0.14, 0.92, 0.14), material: mat.teakDark, position: [fx - 1.4, 0.46, -10.3] },
-      { name: `fence_post_b_${fx}`, geometry: createBox(0.14, 0.92, 0.14), material: mat.teakDark, position: [fx + 1.4, 0.46, -10.3] },
+    const targetParts = fx < 0 ? westPropsParts : eastPropsParts;
+    targetParts.push(
       { name: `fence_rail_1_${fx}`, geometry: createBox(2.9, 0.1, 0.08), material: mat.bamboo, position: [fx, 0.72, -10.3] },
       { name: `fence_rail_2_${fx}`, geometry: createBox(2.9, 0.1, 0.08), material: mat.bamboo, position: [fx, 0.42, -10.3] }
+    );
+    postBoxes.push(
+      { x: fx - 1.4, y: 0.46, z: -10.3, w: 0.14, h: 0.92, d: 0.14 },
+      { x: fx + 1.4, y: 0.46, z: -10.3, w: 0.14, h: 0.92, d: 0.14 }
     );
     colliders.push({
       id: `village_fence_${fx}`,
@@ -246,7 +302,8 @@ function createStiltHouseCollider(
     [-21.2, -2.8],
   ];
   lamps.forEach(([lx, lz], i) => {
-    addLampPost(parts, `lamp_${i}`, lx, lz, mat);
+    const targetParts = lx < -10 ? westPropsParts : lx < 0 ? kopiParts : eastPropsParts;
+    addLampPost(targetParts, postBoxes, `lamp_${i}`, lx, lz, mat);
     colliders.push({
       id: `village_lamp_${i}`,
       label: 'Street lamp post',
@@ -256,15 +313,18 @@ function createStiltHouseCollider(
     });
   });
 
-  // Small near-bank wooden fishing pier on the east bank + dock bell post for departure
-  parts.push(
-    { name: 'east_pier', geometry: createBox(3.4, 0.16, 2.8), material: mat.teakMid, position: [14.6, 0.04, 0.8] },
-    { name: 'east_pier_p1', geometry: createBox(0.22, 1.3, 0.22), material: mat.teakDark, position: [13.2, -0.35, 2.0] },
-    { name: 'east_pier_p2', geometry: createBox(0.22, 1.3, 0.22), material: mat.teakDark, position: [16.0, -0.35, 2.0] },
+  // Small near-bank wooden fishing pier on the east bank (dock bell cap/brass live in dock zone)
+  eastPropsParts.push({
+    name: 'east_pier',
+    geometry: createBox(3.4, 0.16, 2.8),
+    material: mat.teakMid,
+    position: [14.6, 0.04, 0.8],
+  });
+  postBoxes.push(
+    { x: 13.2, y: -0.35, z: 2.0, w: 0.22, h: 1.3, d: 0.22 },
+    { x: 16.0, y: -0.35, z: 2.0, w: 0.22, h: 1.3, d: 0.22 },
     // Mooring departure bell post on home dock
-    { name: 'dock_bell_post', geometry: createBox(0.18, 1.45, 0.18), material: mat.teakDark, position: [-2.6, 0.72, 1.4] },
-    { name: 'dock_bell_cap', geometry: createBox(0.32, 0.12, 0.32), material: mat.awningAmber, position: [-2.6, 1.46, 1.4] },
-    { name: 'dock_bell_brass', geometry: createBox(0.2, 0.22, 0.2), material: mat.lampShade, position: [-2.6, 1.25, 1.4] }
+    { x: -2.6, y: 0.72, z: 1.4, w: 0.18, h: 1.45, d: 0.18 }
   );
   colliders.push({
     id: 'dock_bell_post_col',
@@ -276,33 +336,31 @@ function createStiltHouseCollider(
 
   // ── 5. OPPOSITE BANK STOPPING POINT PIER & PLAZA ("Halte Desa Seberang") ──
   // Flush with Minimarket barge south edge when moored at BOAT_VILLAGE_Z (15.8 + 3.88 = 19.68)
-  parts.push(
+  const farParts = getZone('village_far_static');
+  farParts.push(
     { name: 'village_pier_deck', geometry: createBox(15.2, 0.16, 3.2), material: mat.teakMid, position: [0, 0.06, 21.2] },
     { name: 'village_pier_bumper', geometry: createBox(15.4, 0.18, 0.22), material: mat.teakDark, position: [0, 0.08, 19.65] },
-    ...([-6.6, -2.2, 2.2, 6.6] as number[]).map((px) => ({
-      name: `village_pier_piling_${px}`,
-      geometry: createBox(0.26, 1.4, 0.26),
-      material: mat.teakDark,
-      position: [px, -0.35, 19.75] as [number, number, number],
-    })),
     // Dirt plaza connecting Village Stop Pier to all opposite-bank kampung homes
     { name: 'village_plaza_dirt', geometry: createBox(18.0, 0.06, 3.4), material: mat.dirt, position: [0, 0.14, 24.4] },
     { name: 'village_lane_dirt', geometry: createBox(46.0, 0.05, 1.8), material: mat.dirt, position: [0, 0.14, 24.7] },
-
     // Shaded passenger waiting shelter on the West side of Halte pier (x = -4.9, z = 21.9)
-    { name: 'shelter_post_fl', geometry: createBox(0.16, 2.35, 0.16), material: mat.teakDark, position: [-6.1, 1.24, 21.2] },
-    { name: 'shelter_post_fr', geometry: createBox(0.16, 2.35, 0.16), material: mat.teakDark, position: [-3.7, 1.24, 21.2] },
-    { name: 'shelter_post_bl', geometry: createBox(0.16, 2.45, 0.16), material: mat.teakDark, position: [-6.1, 1.28, 22.5] },
-    { name: 'shelter_post_br', geometry: createBox(0.16, 2.45, 0.16), material: mat.teakDark, position: [-3.7, 1.28, 22.5] },
     { name: 'shelter_roof', geometry: createBox(3.1, 0.12, 2.1), material: mat.awningGreen, position: [-4.9, 2.48, 21.85], rotation: [0.18, 0, 0] },
     { name: 'shelter_trim', geometry: createBox(3.12, 0.12, 0.12), material: mat.awningAmber, position: [-4.9, 2.28, 20.82] },
     { name: 'shelter_lantern', geometry: createBox(0.24, 0.3, 0.24), material: mat.lanternGlow, position: [-4.9, 2.15, 21.55] },
     { name: 'shelter_bench_w', geometry: createBox(2.2, 0.44, 0.5), material: mat.bamboo, position: [-4.9, 0.36, 22.2] },
-
-    // East pier bench + Halte signboard posts
-    { name: 'shelter_bench_e', geometry: createBox(2.2, 0.44, 0.5), material: mat.bamboo, position: [4.8, 0.36, 22.15] },
-    { name: 'halte_sign_post_l', geometry: createBox(0.14, 2.15, 0.14), material: mat.teakDark, position: [3.65, 1.15, 21.15] },
-    { name: 'halte_sign_post_r', geometry: createBox(0.14, 2.15, 0.14), material: mat.teakDark, position: [5.75, 1.15, 21.15] }
+    // East pier bench
+    { name: 'shelter_bench_e', geometry: createBox(2.2, 0.44, 0.5), material: mat.bamboo, position: [4.8, 0.36, 22.15] }
+  );
+  for (const px of [-6.6, -2.2, 2.2, 6.6]) {
+    postBoxes.push({ x: px, y: -0.35, z: 19.75, w: 0.26, h: 1.4, d: 0.26 });
+  }
+  postBoxes.push(
+    { x: -6.1, y: 1.24, z: 21.2, w: 0.16, h: 2.35, d: 0.16 },
+    { x: -3.7, y: 1.24, z: 21.2, w: 0.16, h: 2.35, d: 0.16 },
+    { x: -6.1, y: 1.28, z: 22.5, w: 0.16, h: 2.45, d: 0.16 },
+    { x: -3.7, y: 1.28, z: 22.5, w: 0.16, h: 2.45, d: 0.16 },
+    { x: 3.65, y: 1.15, z: 21.15, w: 0.14, h: 2.15, d: 0.14 },
+    { x: 5.75, y: 1.15, z: 21.15, w: 0.14, h: 2.15, d: 0.14 }
   );
 
   // Village Stop colliders (only active when moored at 'village')
@@ -341,20 +399,44 @@ function createStiltHouseCollider(
   ];
 
   farHouses.forEach((h, i) => {
-    addStiltHouse(parts, `far_house_${i}`, h.x, h.z, h.w, h.d, h.h, h.wall, h.roof, h.awning, mat, true);
+    addStiltHouse(
+      farParts,
+      postBoxes,
+      `far_house_${i}`,
+      h.x,
+      h.z,
+      h.w,
+      h.d,
+      h.h,
+      h.wall,
+      h.roof,
+      h.awning,
+      mat,
+      true
+    );
     villageStopColliders.push(
       createStiltHouseCollider(`far_house_col_${i}`, 'Village house', h.x, h.z, h.w, h.d, h.h, true)
     );
     if (h.pier) {
-      parts.push(
-        { name: `far_pier_${i}`, geometry: createBox(2.4, 0.14, 2.2), material: mat.teakMid, position: [h.x, 0.08, h.z - h.d * 0.5 - 1.3] },
-        { name: `far_pier_l_${i}`, geometry: createBox(0.2, 1.4, 0.2), material: mat.teakDark, position: [h.x - 1.0, -0.35, h.z - h.d * 0.5 - 2.2] },
-        { name: `far_pier_r_${i}`, geometry: createBox(0.2, 1.4, 0.2), material: mat.teakDark, position: [h.x + 1.0, -0.35, h.z - h.d * 0.5 - 2.2] }
+      farParts.push({
+        name: `far_pier_${i}`,
+        geometry: createBox(2.4, 0.14, 2.2),
+        material: mat.teakMid,
+        position: [h.x, 0.08, h.z - h.d * 0.5 - 1.3],
+      });
+      postBoxes.push(
+        { x: h.x - 1.0, y: -0.35, z: h.z - h.d * 0.5 - 2.2, w: 0.2, h: 1.4, d: 0.2 },
+        { x: h.x + 1.0, y: -0.35, z: h.z - h.d * 0.5 - 2.2, w: 0.2, h: 1.4, d: 0.2 }
       );
     }
   });
 
-  group.add(buildMergedStaticGroup('village_static', parts, false));
+  const staticZoneNames: string[] = [];
+  for (const [zoneName, parts] of zoneParts) {
+    if (parts.length === 0) continue;
+    group.add(buildMergedStaticGroup(zoneName, parts, false));
+    staticZoneNames.push(zoneName);
+  }
 
   // Painted "HALTE DESA SEBERANG" Village Stopping Point signboard
   const halteTex = createSignTexture(
@@ -399,6 +481,8 @@ function createStiltHouseCollider(
 
   return {
     group,
+    staticZoneNames,
+    postBoxes,
     colliders,
     villageStopColliders,
     villagerSpots,

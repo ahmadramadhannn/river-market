@@ -45,6 +45,7 @@ export interface MaterialPalette {
   plasterBlue: THREE.MeshStandardMaterial;
   atlasMaterial: THREE.MeshStandardMaterial;
   atlasTiles: Map<THREE.Material, AtlasTileInfo>;
+  atlasSolidTile: AtlasTileInfo;
   dispose: () => void;
 }
 
@@ -277,16 +278,19 @@ varying vec2 vAtlasUv;`
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-  vec2 atlasTiled = vAtlasUv * vAtlasRect.zw;
-  vec2 atlasLocalUv = vAtlasRect.xy + fract(atlasTiled) * ${spanLit};
-  vec2 atlasDx = dFdx(atlasTiled) * ${spanLit};
-  vec2 atlasDy = dFdy(atlasTiled) * ${spanLit};
-  float maxAtlasGrad = ${maxGradLit};
-  float dxLen = length(atlasDx);
-  float dyLen = length(atlasDy);
-  if (dxLen > maxAtlasGrad) atlasDx *= maxAtlasGrad / dxLen;
-  if (dyLen > maxAtlasGrad) atlasDy *= maxAtlasGrad / dyLen;
-  vec4 sampledDiffuseColor = textureGrad(map, atlasLocalUv, atlasDx, atlasDy);
+  vec4 sampledDiffuseColor = vec4(1.0);
+  if (vAtlasRect.z > 0.0) {
+    vec2 atlasTiled = vAtlasUv * vAtlasRect.zw;
+    vec2 atlasLocalUv = vAtlasRect.xy + fract(atlasTiled) * ${spanLit};
+    vec2 atlasDx = dFdx(atlasTiled) * ${spanLit};
+    vec2 atlasDy = dFdy(atlasTiled) * ${spanLit};
+    float maxAtlasGrad = ${maxGradLit};
+    float dxLen = length(atlasDx);
+    float dyLen = length(atlasDy);
+    if (dxLen > maxAtlasGrad) atlasDx *= maxAtlasGrad / dxLen;
+    if (dyLen > maxAtlasGrad) atlasDy *= maxAtlasGrad / dyLen;
+    sampledDiffuseColor = textureGrad(map, atlasLocalUv, atlasDx, atlasDy);
+  }
   diffuseColor *= sampledDiffuseColor;
 #endif`
       )
@@ -377,6 +381,22 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     });
   });
 
+  // Solid white tile lets flat-colored PBR materials share the same atlas batch as textured ones
+  const [whiteCanvas, whiteCtx] = makeCanvas(64, 64);
+  whiteCtx.fillStyle = '#ffffff';
+  whiteCtx.fillRect(0, 0, 64, 64);
+  const solidRect = computeAtlasTileRect(atlasEntries.length, ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
+  tileSpan = solidRect.span;
+  drawPaddedAtlasTile(atlasCtx, whiteCanvas, solidRect);
+  const atlasSolidTile: AtlasTileInfo = {
+    u0: solidRect.u0,
+    v0: solidRect.v0,
+    rx: 1,
+    ry: 1,
+    roughness: 1,
+    metalness: 0,
+  };
+
   const atlasTex = new THREE.CanvasTexture(atlasCanvas);
   atlasTex.colorSpace = THREE.SRGBColorSpace;
   atlasTex.wrapS = THREE.ClampToEdgeWrapping;
@@ -425,6 +445,7 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     plasterBlue: regMat(new THREE.MeshStandardMaterial({ color: 0xb7ccd6, roughness: 0.9, metalness: 0 })),
     atlasMaterial,
     atlasTiles,
+    atlasSolidTile,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());
