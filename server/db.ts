@@ -35,6 +35,7 @@ import {
   getPurchaseQuote,
 } from '../shared/rules';
 import { getNextUpgradeLevel, getUpgradeLevel, UPGRADE_TRACKS } from '../shared/upgrades';
+import { clampRenderScalePercent, normalizeRenderScale } from '../shared/renderScale';
 import type {
   BoatStop,
   DailyReport,
@@ -468,9 +469,7 @@ export class RiverMarketDB {
       cash: Number(row.cash),
       reputation: Number(row.reputation),
       graphicsQuality: String(row.graphics_quality) as GraphicsQuality,
-      renderScale: (Number(row.render_scale) === 50 || Number(row.render_scale) === 75
-        ? Number(row.render_scale)
-        : 100) as RenderScale,
+      renderScale: clampRenderScalePercent(Number(row.render_scale)),
       warehouseFreezerCap: Number(row.warehouse_freezer_cap),
       boatCargoCap: Number(row.boat_cargo_cap),
       boatCoolerCap: Number(row.boat_cooler_cap),
@@ -573,8 +572,11 @@ export class RiverMarketDB {
       if (input.graphicsQuality === 'high' || input.graphicsQuality === 'low') {
         this.db.prepare('UPDATE game_state SET graphics_quality = ? WHERE id = 1').run(input.graphicsQuality);
       }
-      if (input.renderScale === 100 || input.renderScale === 75 || input.renderScale === 50) {
-        this.db.prepare('UPDATE game_state SET render_scale = ? WHERE id = 1').run(input.renderScale);
+      if (input.renderScale !== undefined) {
+        const scale = normalizeRenderScale(input.renderScale);
+        if (scale !== null) {
+          this.db.prepare('UPDATE game_state SET render_scale = ? WHERE id = 1').run(scale);
+        }
       }
       if (input.shopCloseContext !== undefined) {
         if (typeof input.shopCloseContext !== 'string' || input.shopCloseContext.length > 48) {

@@ -31,7 +31,7 @@ export type MovementType =
 
 export type GraphicsQuality = 'high' | 'low';
 
-export type RenderScale = 100 | 75 | 50;
+export type RenderScale = number; // Integer percentage 50..100 (e.g. 0.7 fraction -> 70)
 
 export type UpgradeTrack = 'cargo' | 'cooler' | 'engine';
 
