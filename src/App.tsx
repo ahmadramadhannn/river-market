@@ -330,8 +330,8 @@ function RiverMarketShell() {
       });
       showNotice(
         effOpen
-          ? 'Market closed — no new shoppers arriving. Shoppers inside can still finish & pay.'
-          : 'Market open — customers are arriving again.'
+          ? 'Market closed — doors & window shutters shut, outside shoppers turned away. Inside shoppers can still pay at POS.'
+          : 'Market open — doors & shutters open, customers arriving again.'
       );
     } finally {
       marketTogglePendingRef.current = false;

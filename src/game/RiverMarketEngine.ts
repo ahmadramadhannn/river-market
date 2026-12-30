@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getSunProgress, isMarketOpenEffective, isShopOpen } from '../../shared/calendar';
+import {
+  BOAT_DOCK_Z,
+  BOAT_VILLAGE_Z,
+  getMarketScheduleOpen,
+  getSunProgress,
+  isMarketOpenEffective,
+  isShopOpen,
+} from '../../shared/calendar';
 import {
   findNearestInteraction,
   moveWithCollisions,
@@ -217,6 +224,7 @@ export class RiverMarketEngine {
   private fpsLastWallMs = 0;
   private fpsMaxFrameMs = 0;
   private lastNearestId: string | null = null;
+  private lastNearestMarketOpen: boolean | null = null;
 
   // Input state
   private keys = new Set<string>();
@@ -747,6 +755,13 @@ export class RiverMarketEngine {
     const zone = findNearestInteraction(this.px, this.pz, this.world.interactionsByStop[this.boatStop]);
     if (!zone) return;
     if (zone.action === 'door' && zone.doorId) {
+      if (
+        zone.doorId === 'boat_doors' &&
+        !isMarketOpenEffective(this.boatStop, this.day, this.minuteOfDay, this.shopCloseContext)
+      ) {
+        this.callbacksRef.current.onToggleShopOpen?.();
+        return;
+      }
       if (this.openDoors.has(zone.doorId)) {
         if (zone.doorId === 'boat_doors') {
           const dockDoorZ = this.boatZ - 3.0;
@@ -1055,20 +1070,24 @@ export class RiverMarketEngine {
     this.world.shopBoatGroup.position.set(0, floatY, this.boatZ);
     this.world.shopBoatGroup.rotation.set(sailPitch, 0, floatRoll + sailRoll);
 
-    // Sync minimarket door open/closed state with market open transitions (schedule or manual override)
-    const effectiveOpen = marketOpen;
-    if (this.lastSessionOpen !== effectiveOpen) {
-      if (effectiveOpen) {
+    // Minimarket doors & window shutters follow effective market open (schedule or manual override).
+    // While closed, doors stay shut every frame and players standing in a doorway are nudged clear.
+    this.world.setMarketShuttersOpen(marketOpen, dt);
+    if (marketOpen) {
+      if (this.lastSessionOpen !== true) {
         this.openDoors.add('boat_doors');
         this.lastSessionOpen = true;
-      } else {
+      }
+    } else {
+      this.openDoors.delete('boat_doors');
+      this.lastSessionOpen = false;
+      if (Math.abs(this.px) < 2.15) {
         const dockDoorZ = this.boatZ - 3.0;
         const riverDoorZ = this.boatZ + 2.7;
-        const inDockDoor = Math.abs(this.px) < 1.95 && Math.abs(this.pz - dockDoorZ) < 0.7;
-        const inRiverDoor = Math.abs(this.px) < 1.95 && Math.abs(this.pz - riverDoorZ) < 0.7;
-        if (!inDockDoor && !inRiverDoor) {
-          this.openDoors.delete('boat_doors');
-          this.lastSessionOpen = false;
+        if (Math.abs(this.pz - dockDoorZ) < 0.65) {
+          this.pz = this.pz < dockDoorZ ? dockDoorZ - 0.65 : dockDoorZ + 0.65;
+        } else if (Math.abs(this.pz - riverDoorZ) < 0.65) {
+          this.pz = this.pz < riverDoorZ ? riverDoorZ - 0.65 : riverDoorZ + 0.65;
         }
       }
     }
@@ -1176,9 +1195,23 @@ export class RiverMarketEngine {
 
       const nearest = findNearestInteraction(this.px, this.pz, activeInteractions);
       const nextId = nearest ? nearest.id : null;
-      if (nextId !== this.lastNearestId) {
+      if (
+        nextId !== this.lastNearestId ||
+        (nextId !== null && marketOpen !== this.lastNearestMarketOpen)
+      ) {
         this.lastNearestId = nextId;
-        this.callbacksRef.current.onInteractionChange(nearest);
+        this.lastNearestMarketOpen = marketOpen;
+        if (nearest && nearest.doorId === 'boat_doors' && !marketOpen) {
+          this.callbacksRef.current.onInteractionChange({
+            ...nearest,
+            label: 'Minimarket Closed',
+            hint: getMarketScheduleOpen(this.boatStop, this.day, this.minuteOfDay)
+              ? 'Press E or O to reopen market'
+              : 'Closed outside selling sessions',
+          });
+        } else {
+          this.callbacksRef.current.onInteractionChange(nearest);
+        }
       }
     } else {
       this.vx = dampValue(this.vx, 0, 14, dt);

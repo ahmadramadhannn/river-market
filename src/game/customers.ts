@@ -638,6 +638,40 @@ export class CustomerManager {
       const bobY = -0.35 + Math.sin(c.bobPhase) * 0.032;
       let targetWalkSpeed = 0;
 
+      // When market closes, shoppers still outside heading in turn back (or paddle away).
+      // Shoppers already inside the barge (browsing, waiting, or past the doorway) finish & pay.
+      if (!shopOpen) {
+        if (c.state === 'arriving' && c.kind === 'boat') {
+          c.state = 'leaving';
+          c.reaction = 'paddle';
+          c.reactionTimer = 0;
+          c.browsePause = 0;
+        } else if (c.state === 'walking_in') {
+          const bz = c.boatZAnchor;
+          const pastDoorway = Math.abs(c.x) < 5.8 && c.z > bz - 2.8 && c.z < bz + 2.55;
+          if (!pastDoorway) {
+            c.browsePause = 0;
+            c.reactionTimer = 0;
+            c.state = 'walking_out';
+            c.reaction = 'walk';
+            if (c.kind === 'boat') {
+              c.waypoints = [
+                [c.x * 0.5, bz + 3.2],
+                [c.boatX * 0.55, bz + 3.35],
+                [c.boatX, bz + 3.55],
+              ];
+            } else {
+              c.waypoints = [
+                [0, Math.max(c.z, bz + 3.2)],
+                [0, 20.6],
+                [c.homeX * 0.42, 22.8],
+                [c.homeX, c.homeZ],
+              ];
+            }
+          }
+        }
+      }
+
       if (c.state === 'arriving' && c.kind === 'boat') {
         const dx = berthX - c.boatX;
         const dz = berthZ - c.boatZ;

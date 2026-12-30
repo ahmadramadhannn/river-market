@@ -20,6 +20,7 @@ export interface ShopBoatBuild extends ModelBuild {
   setShelfPropsVisible: (visible: boolean) => void;
   areShelfPropsVisible: () => boolean;
   setNightGlow: (glow: number, elapsed: number) => void;
+  setMarketShuttersOpen: (open: boolean, dt: number) => void;
 }
 
 /**
@@ -535,6 +536,79 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   };
   updateDynamicInstances(0);
 
+  // Roll-down window shutters covering the 6 open-air storefront window bands when market closes
+  const SHUTTER_TOP = 3.2;
+  const SHUTTER_BOTTOM = 1.54;
+  const shutterSpecs: Array<{ x: number; z: number; sx: number; sz: number }> = [
+    { x: -6.285, z: -0.15, sx: 0.05, sz: 5.75 },
+    { x: 6.285, z: -0.15, sx: 0.05, sz: 5.75 },
+    { x: -4.0, z: -3.135, sx: 4.3, sz: 0.05 },
+    { x: 4.0, z: -3.135, sx: 4.3, sz: 0.05 },
+    { x: -4.0, z: 2.855, sx: 4.3, sz: 0.05 },
+    { x: 4.0, z: 2.855, sx: 4.3, sz: 0.05 },
+  ];
+  const shutterGeo = createBox(1, 1, 1);
+  const shutterCanvas = document.createElement('canvas');
+  shutterCanvas.width = 64;
+  shutterCanvas.height = 64;
+  const sctx = shutterCanvas.getContext('2d');
+  if (sctx) {
+    sctx.fillStyle = '#ffffff';
+    sctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 8) {
+      sctx.fillStyle = '#bdbdbd';
+      sctx.fillRect(0, y, 64, 2);
+      sctx.fillStyle = '#ececec';
+      sctx.fillRect(0, y + 2, 64, 1);
+    }
+  }
+  const shutterTex = new THREE.CanvasTexture(shutterCanvas);
+  shutterTex.wrapS = THREE.RepeatWrapping;
+  shutterTex.wrapT = THREE.RepeatWrapping;
+  shutterTex.repeat.set(1, 14);
+  shutterTex.colorSpace = THREE.SRGBColorSpace;
+  const shutterMat = new THREE.MeshStandardMaterial({
+    map: shutterTex,
+    color: 0x2b7a70,
+    roughness: 0.62,
+    metalness: 0.14,
+  });
+  const shutterIm = new THREE.InstancedMesh(shutterGeo, shutterMat, shutterSpecs.length);
+  shutterIm.name = 'boat_window_shutters_instanced';
+  shutterIm.frustumCulled = false;
+  group.add(shutterIm);
+
+  let shutterProgress = 1;
+  let shutterInit = false;
+  const shutterDummy = new THREE.Object3D();
+  const updateShutterInstances = () => {
+    shutterIm.visible = shutterProgress > 0.005;
+    if (!shutterIm.visible) return;
+    const h = Math.max(0.001, (SHUTTER_TOP - SHUTTER_BOTTOM) * shutterProgress);
+    for (let i = 0; i < shutterSpecs.length; i++) {
+      const s = shutterSpecs[i];
+      shutterDummy.position.set(s.x, SHUTTER_TOP - h / 2, s.z);
+      shutterDummy.rotation.set(0, 0, 0);
+      shutterDummy.scale.set(s.sx, h, s.sz);
+      shutterDummy.updateMatrix();
+      shutterIm.setMatrixAt(i, shutterDummy.matrix);
+    }
+    shutterIm.instanceMatrix.needsUpdate = true;
+  };
+  updateShutterInstances();
+
+  const setMarketShuttersOpen = (open: boolean, dt: number) => {
+    const target = open ? 0 : 1;
+    if (!shutterInit) {
+      shutterProgress = target;
+      shutterInit = true;
+    } else {
+      shutterProgress = THREE.MathUtils.damp(shutterProgress, target, 9, dt);
+      if (Math.abs(shutterProgress - target) < 0.002) shutterProgress = target;
+    }
+    updateShutterInstances();
+  };
+
   // Warm tungsten interior & porch lights (physical units for cozy dusk/night glow)
   const interiorLight = new THREE.PointLight(0xffcb78, 0, 18, 1.45);
   interiorLight.position.set(0, 3.25, -0.15);
@@ -573,7 +647,11 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
     setShelfPropsVisible,
     areShelfPropsVisible,
     setNightGlow,
+    setMarketShuttersOpen,
     dispose: () => {
+      shutterGeo.dispose();
+      shutterTex.dispose();
+      shutterMat.dispose();
       gangplankGeo.dispose();
       wheelRimGeo.dispose();
       wheelSpokesGeo.dispose();

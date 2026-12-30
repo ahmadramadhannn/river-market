@@ -32,6 +32,7 @@ export interface WorldBuild {
   setBoatVisualStop: (stop: BoatStop) => void;
   syncBoatStock: (boatQuantities: Record<string, number>) => void;
   setNightGlow: (glow: number, elapsed: number) => void;
+  setMarketShuttersOpen: (open: boolean, dt: number) => void;
   updateLod: (camera: THREE.Camera, frustum: THREE.Frustum) => void;
   areShelfPropsVisible: () => boolean;
   grids: Record<BoatStop, SpatialGrid>;
@@ -413,6 +414,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     setBoatVisualStop: shopBoat.setStop,
     syncBoatStock: shopBoat.syncStockVisuals,
     setNightGlow,
+    setMarketShuttersOpen: shopBoat.setMarketShuttersOpen,
     updateLod,
     areShelfPropsVisible: shopBoat.areShelfPropsVisible,
     grids: { dock: dockGrid, village: villageGrid },
