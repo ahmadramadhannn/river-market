@@ -57,6 +57,15 @@ import {
   type ShadowSurfaceBounds,
 } from './planarShadow';
 import { createRiggedCharacter, type CharacterAnimState, type RiggedCharacter } from './skeleton';
+import {
+  MAIN_VILLAGE_PATHS,
+  VILLAGE_WALK_BOUNDS,
+  computePathLengths,
+  getVillagerActivityLevel,
+  isCommunityVillagerActive,
+  samplePolylineAtDistance,
+  type PathLengths,
+} from './models/villagePlan';
 import { createMaterialPalette } from './textures';
 import { createPlanarWater } from './water';
 import { createWeatherFx } from './weatherFx';
@@ -94,6 +103,8 @@ export interface EngineCallbacks {
 
 const _frustum = new THREE.Frustum();
 const _projScreen = new THREE.Matrix4();
+const _npcSphere = new THREE.Sphere(new THREE.Vector3(), 1.15);
+const VILLAGE_MAIN_PATH_LENGTHS: PathLengths[] = MAIN_VILLAGE_PATHS.map((p) => computePathLengths(p.points));
 const _skyMorning = new THREE.Color('#c8e1ee');
 const _skyNoon = new THREE.Color('#9fd0eb');
 const _skyEvening = new THREE.Color('#de9363');
@@ -148,6 +159,16 @@ export class RiverMarketEngine {
     shadow: PlanarShadowHandle;
     x: number;
     z: number;
+    baseY: number;
+    yaw: number;
+    pathIndex?: number;
+    pathDist: number;
+    dir: 1 | -1;
+    speed: number;
+    lateral: number;
+    activityTier: 0 | 1 | 2;
+    active: boolean;
+    moving: boolean;
     lodTier: LodTier;
     animAccum: number;
   }>;
@@ -344,7 +365,7 @@ export class RiverMarketEngine {
     this.scene.add(this.weatherFx.group);
 
     // Single-draw-call InstancedMesh batch for ALL dynamic character & customer-boat planar shadows
-    this.shadowBatch = createPlanarShadowBatch(24);
+    this.shadowBatch = createPlanarShadowBatch(32);
     this.scene.add(this.shadowBatch.mesh);
 
     // Rigged player character (hidden in first-person, visible in third-person & title tour)
@@ -371,20 +392,45 @@ export class RiverMarketEngine {
     this.villagerShadow = this.shadowBatch.acquire('villager_planar_shadow');
     this.scene.add(this.villagerRig.root);
 
-    // Kampung neighbors standing by the coffee stall, balai gazebo, and east pier
+    // Kampung neighbors: near-bank standers + path-walking Halte Desa Seberang community walkers
     this.villagerNpcs = this.world.villagerSpots.map((spot, idx) => {
+      const isWalker = spot.pathIndex !== undefined;
+      const baseY = isWalker ? VILLAGE_WALK_BOUNDS.y + 0.022 : 0;
       const rig = createRiggedCharacter({
         skinColor: spot.skin,
         shirtColor: spot.shirt,
-        pantsColor: '#3a4a54',
+        pantsColor: spot.pants ?? '#3a4a54',
         hatColor: '#d4b472',
         hasCapingHat: spot.hat,
+        scale: spot.scale,
       });
-      rig.root.position.set(spot.x, 0, spot.z);
+      rig.root.position.set(spot.x, baseY, spot.z);
       rig.root.rotation.y = spot.yaw;
       const shadow = this.shadowBatch.acquire(`npc_shadow_${idx}`);
       this.scene.add(rig.root);
-      return { rig, shadow, x: spot.x, z: spot.z, lodTier: 1 as LodTier, animAccum: 0 };
+      const pathIndex = spot.pathIndex;
+      const startDist =
+        pathIndex !== undefined
+          ? Math.max(0, Math.min(1, spot.startT ?? 0)) * VILLAGE_MAIN_PATH_LENGTHS[pathIndex].total
+          : 0;
+      return {
+        rig,
+        shadow,
+        x: spot.x,
+        z: spot.z,
+        baseY,
+        yaw: spot.yaw,
+        pathIndex,
+        pathDist: startDist,
+        dir: 1 as const,
+        speed: spot.speed ?? 0,
+        lateral: spot.lateral ?? 0,
+        activityTier: spot.activityTier ?? 0,
+        active: true,
+        moving: false,
+        lodTier: 1 as LodTier,
+        animAccum: 0,
+      };
     });
 
     // Customer paddle-boat & walk-in minimarket manager
@@ -876,7 +922,7 @@ export class RiverMarketEngine {
       };
     }
     if (z >= 19.3) {
-      return { y: 0.14, bounds: { minX: -14.5, maxX: 14.5, minZ: 19.5, maxZ: 25.8, y: 0.15 } };
+      return { y: VILLAGE_WALK_BOUNDS.y + 0.02, bounds: { minX: -29.5, maxX: 29.5, minZ: 19.5, maxZ: 46.5, y: VILLAGE_WALK_BOUNDS.y + 0.025 } };
     }
     if (z >= -2.0 && Math.abs(x) <= 8.4) {
       return { y: 0.14, bounds: { minX: -8.3, maxX: 8.3, minZ: -2.0, maxZ: 2.0, y: 0.15 } };
@@ -1186,6 +1232,44 @@ export class RiverMarketEngine {
       this.pitch = dampValue(this.pitch, this.targetPitch, 26, dt);
     }
 
+    // Kampung community villagers: advance walkers along main lanes, apply visit-time crowd tiers
+    const crowdLevel = getVillagerActivityLevel(this.minuteOfDay, this.day);
+    const walkDt = Math.min(dt, 0.1);
+    let communityIdx = 0;
+    for (const npc of this.villagerNpcs) {
+      if (npc.pathIndex === undefined) {
+        npc.active = true;
+        npc.moving = false;
+        continue;
+      }
+      npc.active = isCommunityVillagerActive(npc.activityTier, crowdLevel, communityIdx++);
+      if (!npc.active) {
+        npc.moving = false;
+        continue;
+      }
+      const path = MAIN_VILLAGE_PATHS[npc.pathIndex];
+      const lengths = VILLAGE_MAIN_PATH_LENGTHS[npc.pathIndex];
+      let nextD = npc.pathDist + npc.dir * npc.speed * walkDt;
+      if (nextD >= lengths.total) {
+        nextD = lengths.total - (nextD - lengths.total);
+        npc.dir = -1;
+      } else if (nextD <= 0) {
+        nextD = -nextD;
+        npc.dir = 1;
+      }
+      npc.pathDist = Math.max(0, Math.min(lengths.total, nextD));
+      const sample = samplePolylineAtDistance(path.points, lengths, npc.pathDist);
+      const dirSign = npc.dir;
+      const nx = -sample.tz * dirSign;
+      const nz = sample.tx * dirSign;
+      npc.x = sample.x + nx * npc.lateral;
+      npc.z = sample.z + nz * npc.lateral;
+      npc.yaw = Math.atan2(sample.tx * dirSign, sample.tz * dirSign);
+      npc.moving = true;
+      npc.rig.root.position.set(npc.x, npc.baseY, npc.z);
+      npc.rig.root.rotation.y = npc.yaw;
+    }
+
     // Velocity-damped player movement (suppressed briefly while crossing the river)
     const activeGrid = this.world.grids[this.boatStop];
     const activeInteractions = this.world.interactionsByStop[this.boatStop];
@@ -1224,7 +1308,9 @@ export class RiverMarketEngine {
       if (speedNow > 0.025) {
         const dynamicCircles = [
           { cx: 16.6, cz: -2.5, radius: 0.42 },
-          ...this.villagerNpcs.map((npc) => ({ cx: npc.x, cz: npc.z, radius: 0.42 })),
+          ...this.villagerNpcs
+            .filter((npc) => npc.active && distanceSq2(this.px, this.pz, npc.x, npc.z) < 144)
+            .map((npc) => ({ cx: npc.x, cz: npc.z, radius: 0.4 })),
           ...this.customers.getSolidCircles(),
         ];
         const resolved = moveWithCollisions(
@@ -1470,29 +1556,34 @@ export class RiverMarketEngine {
       }
     }
 
-    // Kampung neighbors LOD animation & shadow culling
+    // Kampung neighbors LOD animation & shadow culling (out-of-view villagers are never animated or drawn)
     for (const npc of this.villagerNpcs) {
+      if (!npc.active) {
+        npc.rig.root.visible = false;
+        npc.shadow.visible = false;
+        continue;
+      }
       const distSq = distanceSq2(camX, camZ, npc.x, npc.z);
       npc.lodTier = computeLodTier(distSq, npc.lodTier);
+      _npcSphere.center.set(npc.x, npc.baseY + 0.9, npc.z);
+      const inView = distSq <= 48 * 48 && _frustum.intersectsSphere(_npcSphere);
+      npc.rig.root.visible = inView;
       if (npc.lodTier === 0) npcHigh++;
       else if (npc.lodTier === 1) npcMed++;
       else npcLow++;
-      if (shouldShowPlanarShadow(distSq, npc.shadow.visible)) {
-        npc.shadow.update(npc.x, npc.z, 0.34, 0.34, sdx, sdz, sdy, {
-          minX: -32,
-          maxX: 36,
-          minZ: -12,
-          maxZ: 1.0,
-          y: 0.04,
-        });
+      if (inView && shouldShowPlanarShadow(distSq, npc.shadow.visible)) {
+        npc.shadow.update(npc.x, npc.z, 0.34, 0.34, sdx, sdz, sdy, npc.z >= 19
+          ? { minX: -29.8, maxX: 29.8, minZ: 19.6, maxZ: 46.4, y: npc.baseY + 0.005 }
+          : { minX: -32, maxX: 36, minZ: -12, maxZ: 1.0, y: 0.04 });
       } else {
         npc.shadow.visible = false;
       }
-      if (_frustum.containsPoint(npc.rig.root.position)) {
+      if (inView) {
         const interval = getAnimIntervalForTier(npc.lodTier);
         npc.animAccum += dt;
         if (interval === 0 || npc.animAccum >= interval) {
-          npc.rig.updateAnimation(npc.animAccum, 'idle', 0);
+          const state: CharacterAnimState = npc.moving ? 'walk' : 'idle';
+          npc.rig.updateAnimation(npc.animAccum, state, npc.moving ? npc.speed : 0);
           npc.animAccum = 0;
         }
       }

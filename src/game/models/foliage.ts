@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { WorldCollider } from '../../../shared/collision';
 import { freezeStaticObject } from '../baking';
 import type { MaterialPalette } from '../textures';
+import { VILLAGE_EXTRA_PALMS, VILLAGE_SCENIC_BANK_PALMS } from './villagePlan';
 
 export interface FoliageBuild {
   group: THREE.Group;
@@ -28,15 +29,8 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
     [22.5, 0, -2.0],
     [30.5, 0, -1.6],
     [24.5, 0, -16.6],
-    [-31, 0, 21.8], // opposite riverbank kampung palms
-    [-24, 0, 23.8],
-    [-16, 0, 21.5],
-    [-9.2, 0, 25.0],
-    [0, 0, 26.2],
-    [8.8, 0, 22.3],
-    [17, 0, 24.0],
-    [25, 0, 21.5],
-    [33, 0, 23.8],
+    ...VILLAGE_SCENIC_BANK_PALMS.map(([x, z]) => [x, 0, z] as [number, number, number]),
+    ...VILLAGE_EXTRA_PALMS.map((p) => [p.x, 0, p.z] as [number, number, number]),
   ];
 
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 4.8, 7);

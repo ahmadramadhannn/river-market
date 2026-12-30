@@ -22,6 +22,7 @@ import {
   buildShopBoatInteractions,
 } from './models/shopBoat';
 import { buildRiversideVillage } from './models/village';
+import type { VillagerRouteSpot } from './models/villagePlan';
 import { buildWarehouse } from './models/warehouse';
 import { buildWholesaler } from './models/wholesaler';
 import type { MaterialPalette } from './textures';
@@ -41,7 +42,7 @@ export interface WorldBuild {
   interactions: InteractionZone[];
   movingParts: MovingPart[];
   blockedBoatBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
-  villagerSpots: Array<{ x: number; z: number; yaw: number; shirt: string; skin: string; hat: boolean }>;
+  villagerSpots: VillagerRouteSpot[];
   bakeStats: { sourceMeshes: number; bakedBatches: number; bakedVertices: number };
   dispose: () => void;
 }
@@ -92,12 +93,12 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   root.add(buildMergedStaticGroup('dock_static', dockParts, false));
 
   const terrainFarParts: StaticPartSpec[] = [
-    // Opposite riverbank (z >= 20.0)
-    { name: 'bank_far', geometry: createBox(130, 1.2, 36), material: mat.grass, position: [0, -0.45, 38.0] },
-    { name: 'bank_far_slope', geometry: createBox(130, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 20.2], rotation: [-0.35, 0, 0] },
-    { name: 'hill_far_1', geometry: createBox(34, 4.8, 18), material: mat.grass, position: [-26, 2.0, 39], rotation: [0, 0.2, 0] },
-    { name: 'hill_far_2', geometry: createBox(38, 5.8, 20), material: mat.grass, position: [18, 2.5, 42], rotation: [0, -0.18, 0] },
-    { name: 'hill_far_3', geometry: createBox(30, 4.2, 16), material: mat.grass, position: [-4, 1.8, 43], rotation: [0, 0.08, 0] },
+    // Opposite riverbank (z >= 20.0) — deep enough for the full Halte Desa Seberang community (z up to 47)
+    { name: 'bank_far', geometry: createBox(140, 1.2, 58), material: mat.grass, position: [0, -0.45, 49.0] },
+    { name: 'bank_far_slope', geometry: createBox(140, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 20.2], rotation: [-0.35, 0, 0] },
+    { name: 'hill_far_1', geometry: createBox(34, 4.8, 18), material: mat.grass, position: [-30, 2.0, 72], rotation: [0, 0.2, 0] },
+    { name: 'hill_far_2', geometry: createBox(38, 5.8, 20), material: mat.grass, position: [22, 2.5, 74], rotation: [0, -0.18, 0] },
+    { name: 'hill_far_3', geometry: createBox(30, 4.2, 16), material: mat.grass, position: [-4, 1.8, 76], rotation: [0, 0.08, 0] },
   ];
   root.add(buildMergedStaticGroup('terrain_far_static', terrainFarParts, false));
 
@@ -292,6 +293,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       'dock_static',
       'terrain_far_static',
       ...village.staticZoneNames,
+      ...village.detailZoneNames,
       'house_static',
       'warehouse_static',
       'wholesaler_static',
@@ -355,8 +357,8 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   // Single baked ground contact-shadow mesh across BOTH riverbanks (1 draw call total!)
   const bakedShadows = createBakedGroundShadowMesh(
     shadowCasters,
-    { minX: -40, maxX: 40, minZ: -20, maxZ: 34 },
-    256
+    { minX: -42, maxX: 42, minZ: -20, maxZ: 48 },
+    384
   );
   root.add(bakedShadows.mesh);
   disposers.push(bakedShadows.dispose);
@@ -404,8 +406,27 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     return frustum.intersectsBox(interiorWorldBox);
   };
 
+  // Distance-hysteresis LOD for small-detail baked zones and instanced garden crops (0 extra draw calls)
+  const detailLodEntries: Array<{ obj: THREE.Object3D; center: THREE.Vector3; radius: number; visible: boolean }> = [];
+  for (const zoneName of village.detailZoneNames) {
+    const obj = root.getObjectByName(`baked_zone_${zoneName}`);
+    if (!obj) continue;
+    const sphere = new THREE.Box3().setFromObject(obj).getBoundingSphere(new THREE.Sphere());
+    detailLodEntries.push({ obj, center: sphere.center, radius: sphere.radius, visible: true });
+  }
+  const cropSphere = village.cropMesh?.boundingSphere ?? null;
+
   const updateLod = (camera: THREE.Camera, frustum: THREE.Frustum) => {
     shopBoat.setShelfPropsVisible(isBoatInteriorVisible(camera, frustum));
+    for (const e of detailLodEntries) {
+      const dist = Math.max(0, camera.position.distanceTo(e.center) - e.radius);
+      e.visible = e.visible ? dist <= 35 : dist < 30;
+      e.obj.visible = e.visible;
+    }
+    if (village.cropMesh && cropSphere) {
+      const cropDist = Math.max(0, camera.position.distanceTo(cropSphere.center) - cropSphere.radius * 0.5);
+      village.cropMesh.visible = village.cropMesh.visible ? cropDist <= 50 : cropDist < 45;
+    }
   };
 
   return {

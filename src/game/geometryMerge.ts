@@ -19,6 +19,7 @@ export interface StaticPartSpec {
   position?: [number, number, number];
   rotation?: [number, number, number];
   scale?: [number, number, number];
+  matrix?: THREE.Matrix4;
 }
 
 /**
@@ -61,7 +62,11 @@ export function buildMergedStaticGroup(
     euler.set(...(part.rotation ?? [0, 0, 0]));
     quat.setFromEuler(euler);
     scl.set(...(part.scale ?? [1, 1, 1]));
-    mat4.compose(pos, quat, scl);
+    if (part.matrix) {
+      mat4.copy(part.matrix);
+    } else {
+      mat4.compose(pos, quat, scl);
+    }
     nonIdx.applyMatrix4(mat4);
 
     part.geometry.dispose();
