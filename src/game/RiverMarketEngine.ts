@@ -226,9 +226,10 @@ export class RiverMarketEngine {
   private lastNearestId: string | null = null;
   private lastNearestMarketOpen: boolean | null = null;
   private lastNearestInside: boolean | null = null;
-  // Door the shopkeeper opened from inside while the market is closed (closes once they step out)
-  private staffExitDoor: 'dock' | 'river' | null = null;
-  private staffExitTimer = 0;
+  // Shopkeeper door pass while the market is closed: the door slides open just long enough to
+  // step out (E from inside) or back in (E from outside), then re-seals; the market stays closed
+  private staffDoor: { side: 'dock' | 'river'; mode: 'exit' | 'enter' } | null = null;
+  private staffDoorTimer = 0;
 
   // Input state
   private keys = new Set<string>();
@@ -715,7 +716,7 @@ export class RiverMarketEngine {
     this.world.setBoatVisualStop(stop);
     this.buildColliderDebugMesh();
     this.lastNearestId = null;
-    this.staffExitDoor = null;
+    this.staffDoor = null;
     this.customers.reseedForStop(
       stop,
       this.reputation,
@@ -752,7 +753,7 @@ export class RiverMarketEngine {
     this.isSailing = true;
     this.travelSpinTimer = 2.4;
     this.lastNearestId = null;
-    this.staffExitDoor = null;
+    this.staffDoor = null;
     this.callbacksRef.current.onInteractionChange(null);
     this.customers.clearAll();
     this.callbacksRef.current.onCustomersChange([]);
@@ -783,12 +784,13 @@ export class RiverMarketEngine {
         zone.doorId === 'boat_doors' &&
         !isMarketOpenEffective(this.boatStop, this.day, this.minuteOfDay, this.shopCloseContext)
       ) {
-        if (this.isPlayerInsideBoat()) {
-          // Staff exit: slide the door open just long enough to step out; market stays closed
-          this.staffExitDoor = zone.id === 'zone_boat_door_dock' ? 'dock' : 'river';
-          this.staffExitTimer = 0;
-        }
-        // Closed to outsiders: the door is locked; reopen via the O hotkey or the HUD button
+        // Staff pass: slide the door open just long enough for the shopkeeper to step out or
+        // back in; the market stays closed and sealed to shoppers (reopen via O or HUD button)
+        this.staffDoor = {
+          side: zone.id === 'zone_boat_door_dock' ? 'dock' : 'river',
+          mode: this.isPlayerInsideBoat() ? 'exit' : 'enter',
+        };
+        this.staffDoorTimer = 0;
         playWoodClick();
         return;
       }
@@ -1107,28 +1109,40 @@ export class RiverMarketEngine {
     this.world.shopBoatGroup.rotation.set(sailPitch, 0, floatRoll + sailRoll);
 
     // Minimarket doors & window shutters follow effective market open (schedule or manual override).
-    // While closed, doors stay shut except for two local cases: the shopkeeper stepping out after
-    // pressing E from inside (staff exit), and inside shoppers leaving after paying/timing out.
+    // While closed, doors stay shut except for two local cases: the shopkeeper stepping through
+    // after pressing E (staff exit / re-entry), and inside shoppers leaving after paying/timing out.
     this.world.setMarketShuttersOpen(marketOpen, dt);
     const dockDoorZ = this.boatZ - 3.0;
     const riverDoorZ = this.boatZ + 2.7;
     if (marketOpen) {
-      this.staffExitDoor = null;
+      this.staffDoor = null;
       if (this.lastSessionOpen !== true) {
         this.openDoors.add('boat_doors');
         this.lastSessionOpen = true;
       }
     } else {
       this.lastSessionOpen = false;
-      if (this.staffExitDoor) {
-        this.staffExitTimer += dt;
-        const doorZ = this.staffExitDoor === 'dock' ? dockDoorZ : riverDoorZ;
-        const passedOut =
-          this.staffExitDoor === 'dock' ? this.pz < doorZ - 0.85 : this.pz > doorZ + 0.6;
-        const walkedBackInside =
-          this.staffExitDoor === 'dock' ? this.pz > doorZ + 2.4 : this.pz < doorZ - 2.4;
-        if (passedOut || walkedBackInside || this.staffExitTimer > 6) {
-          this.staffExitDoor = null;
+      if (this.staffDoor) {
+        this.staffDoorTimer += dt;
+        const side = this.staffDoor.side;
+        const doorZ = side === 'dock' ? dockDoorZ : riverDoorZ;
+        const exiting = this.staffDoor.mode === 'exit';
+        const passedThrough = exiting
+          ? side === 'dock'
+            ? this.pz < doorZ - 0.85
+            : this.pz > doorZ + 0.6
+          : side === 'dock'
+          ? this.pz > doorZ + 0.85
+          : this.pz < doorZ - 0.85;
+        const walkedBack = exiting
+          ? side === 'dock'
+            ? this.pz > doorZ + 2.4
+            : this.pz < doorZ - 2.4
+          : side === 'dock'
+          ? this.pz < doorZ - 2.4
+          : this.pz > doorZ + 2.4;
+        if (passedThrough || walkedBack || this.staffDoorTimer > 6) {
+          this.staffDoor = null;
         }
       }
       let exitingAtDoor = false;
@@ -1142,7 +1156,7 @@ export class RiverMarketEngine {
           break;
         }
       }
-      if (this.staffExitDoor !== null || exitingAtDoor) {
+      if (this.staffDoor !== null || exitingAtDoor) {
         this.openDoors.add('boat_doors');
       } else {
         this.openDoors.delete('boat_doors');
@@ -1275,8 +1289,8 @@ export class RiverMarketEngine {
             hint: insideBoat
               ? 'Press E to open door and step out'
               : getMarketScheduleOpen(this.boatStop, this.day, this.minuteOfDay)
-              ? 'Locked — press O to reopen market'
-              : 'Closed outside selling sessions',
+              ? 'Press E to open door and step in · O reopens market'
+              : 'Press E to open door and step in',
           });
         } else {
           this.callbacksRef.current.onInteractionChange(nearest);
