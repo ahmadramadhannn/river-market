@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { computeAtlasTileRect, type AtlasTileRect } from '../../shared/baking';
+import { DECAL_KINDS, DECAL_TILE_INDICES, DECAL_TILE_ROUGHNESS, type DecalKind } from './models/decalPlan';
 
 export interface AtlasTileInfo {
   u0: number;
@@ -46,6 +47,8 @@ export interface MaterialPalette {
   atlasMaterial: THREE.MeshStandardMaterial;
   atlasTiles: Map<THREE.Material, AtlasTileInfo>;
   atlasSolidTile: AtlasTileInfo;
+  decalMaterial: THREE.MeshStandardMaterial;
+  decalTiles: Record<DecalKind, AtlasTileInfo>;
   dispose: () => void;
 }
 
@@ -228,22 +231,301 @@ function drawPaddedAtlasTile(
   ctx.restore();
 }
 
+function decalPrng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hexRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Propagate RGB from opaque neighbors into transparent pixels (alpha untouched) to prevent dark mip fringes. */
+function bleedTransparentRgb(c: HTMLCanvasElement): void {
+  const ctx = c.getContext('2d')!;
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  const w = c.width;
+  const h = c.height;
+  let mask = new Uint8Array(w * h);
+  let next = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) mask[i] = d[i * 4 + 3] > 0 ? 1 : 0;
+
+  for (let pass = 0; pass < 12; pass++) {
+    next.set(mask);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (mask[i]) continue;
+        const nbrs = [i - 1, i + 1, i - w, i + w];
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let count = 0;
+        for (const n of nbrs) {
+          if (mask[n]) {
+            r += d[n * 4];
+            g += d[n * 4 + 1];
+            b += d[n * 4 + 2];
+            count++;
+          }
+        }
+        if (count > 0) {
+          d[i * 4] = r / count;
+          d[i * 4 + 1] = g / count;
+          d[i * 4 + 2] = b / count;
+          next[i] = 1;
+        }
+      }
+    }
+    const tmp = mask;
+    mask = next;
+    next = tmp;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function createDecalTileCanvas(kind: DecalKind): HTMLCanvasElement {
+  const [c, ctx] = makeCanvas(256, 256);
+
+  if (kind === 'moss') {
+    const rnd = decalPrng(7101);
+    const palette = ['#4b6b2d', '#3d5922', '#6c8a3c', '#7d9849', '#577834'];
+    for (let i = 0; i < 34; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * 58;
+      const cx = 128 + Math.cos(a) * r;
+      const cy = 128 + Math.sin(a) * r * 0.85;
+      const rad = 16 + rnd() * 32;
+      const [rr, gg, bb] = hexRgb(palette[i % palette.length]);
+      const alpha = 0.34 + rnd() * 0.3;
+      const g = ctx.createRadialGradient(cx, cy, rad * 0.1, cx, cy, rad);
+      g.addColorStop(0, `rgba(${rr},${gg},${bb},${alpha.toFixed(3)})`);
+      g.addColorStop(0.65, `rgba(${rr},${gg},${bb},${(alpha * 0.55).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rr},${gg},${bb},0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+    for (let i = 0; i < 170; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * 78;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(42,66,24,0.35)' : 'rgba(134,164,74,0.32)';
+      ctx.beginPath();
+      ctx.arc(128 + Math.cos(a) * r, 128 + Math.sin(a) * r * 0.85, 1.2 + rnd() * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'stain') {
+    const rnd = decalPrng(7202);
+    const palette = ['#3b2f22', '#4c3c2b', '#2f261c', '#574631'];
+    for (let i = 0; i < 16; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * 24;
+      const cx = 128 + Math.cos(a) * r;
+      const cy = 128 + Math.sin(a) * r;
+      const rad = 26 + rnd() * 42;
+      const [rr, gg, bb] = hexRgb(palette[i % palette.length]);
+      const alpha = 0.2 + rnd() * 0.2;
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      g.addColorStop(0, `rgba(${rr},${gg},${bb},${alpha.toFixed(3)})`);
+      g.addColorStop(0.6, `rgba(${rr},${gg},${bb},${(alpha * 0.6).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rr},${gg},${bb},0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+  } else if (kind === 'leaves') {
+    const rnd = decalPrng(7303);
+    const colors = ['#b57d39', '#9e6c31', '#c79c45', '#828f3f', '#8c5c2d', '#a66d2e'];
+    for (let i = 0; i < 24; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rnd()) * 78;
+      const x = 128 + Math.cos(a) * r;
+      const y = 128 + Math.sin(a) * r * 0.9;
+      const len = 18 + rnd() * 12;
+      const wid = 5 + rnd() * 4;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rnd() * Math.PI * 2);
+      ctx.globalAlpha = 0.82 + rnd() * 0.15;
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.5, 0);
+      ctx.quadraticCurveTo(0, -wid, len * 0.5, 0);
+      ctx.quadraticCurveTo(0, wid, -len * 0.5, 0);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(70,45,18,0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.42, 0);
+      ctx.lineTo(len * 0.42, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (kind === 'crack') {
+    const rnd = decalPrng(7404);
+    const main: Array<[number, number]> = [];
+    let y = 126;
+    for (let x = 28; x <= 228; x += 16) {
+      main.push([x, y]);
+      y = 128 + Math.sin(x * 0.05) * 12 + (rnd() - 0.5) * 16;
+      y = Math.max(88, Math.min(168, y));
+    }
+    const drawPath = (pts: Array<[number, number]>, w0: number, w1: number, style: string) => {
+      ctx.strokeStyle = style;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < pts.length - 1; i++) {
+        const t = i / Math.max(1, pts.length - 1);
+        ctx.lineWidth = w0 + (w1 - w0) * t;
+        ctx.beginPath();
+        ctx.moveTo(pts[i][0], pts[i][1]);
+        ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
+        ctx.stroke();
+      }
+    };
+    drawPath(main.map(([px, py]) => [px + 1, py + 1.8] as [number, number]), 3, 1, 'rgba(255,248,232,0.2)');
+    drawPath(main, 4.4, 1.2, 'rgba(32,24,18,0.74)');
+    for (let b = 0; b < 5; b++) {
+      const idx = 2 + Math.floor(rnd() * (main.length - 4));
+      let [bx, by] = main[idx];
+      const pts: Array<[number, number]> = [[bx, by]];
+      const dir = rnd() > 0.5 ? 1 : -1;
+      const steps = 3 + Math.floor(rnd() * 3);
+      for (let s = 0; s < steps; s++) {
+        bx += 6 + rnd() * 10;
+        by += dir * (7 + rnd() * 9);
+        bx = Math.max(26, Math.min(230, bx));
+        by = Math.max(30, Math.min(226, by));
+        pts.push([bx, by]);
+      }
+      drawPath(pts, 2.2, 0.7, 'rgba(38,29,21,0.6)');
+    }
+  } else if (kind === 'poster') {
+    const g = ctx.createLinearGradient(60, 26, 60, 230);
+    g.addColorStop(0, '#f8f3e6');
+    g.addColorStop(1, '#ebe2ce');
+    ctx.fillStyle = g;
+    ctx.globalAlpha = 0.97;
+    ctx.fillRect(60, 26, 136, 204);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(120,105,80,0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(61, 27, 134, 202);
+
+    ctx.fillStyle = '#c04637';
+    ctx.fillRect(68, 36, 120, 34);
+    ctx.fillStyle = 'rgba(255,248,236,0.92)';
+    ctx.fillRect(76, 43, 86, 8);
+    ctx.fillRect(76, 57, 58, 5);
+
+    ctx.fillStyle = 'rgba(48,54,60,0.78)';
+    const widths = [104, 114, 92, 110, 78, 106, 66];
+    widths.forEach((w, i) => ctx.fillRect(74, 84 + i * 13, w, 5));
+
+    ctx.strokeStyle = 'rgba(44,107,99,0.8)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(74, 184, 30, 26);
+    ctx.fillStyle = 'rgba(48,54,60,0.65)';
+    ctx.fillRect(112, 188, 72, 5);
+    ctx.fillRect(112, 199, 52, 5);
+
+    ctx.fillStyle = 'rgba(40,40,40,0.7)';
+    for (let x = 74; x < 186; x += 4) {
+      if (x % 12 !== 2) ctx.fillRect(x, 216, 2, 8);
+    }
+    ctx.fillStyle = 'rgba(232,220,178,0.68)';
+    ctx.save();
+    ctx.translate(68, 30);
+    ctx.rotate(-0.5);
+    ctx.fillRect(-13, -5, 26, 10);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(188, 30);
+    ctx.rotate(0.5);
+    ctx.fillRect(-13, -5, 26, 10);
+    ctx.restore();
+  } else if (kind === 'chalk') {
+    const rnd = decalPrng(7606);
+    const chalkLine = (x1: number, y1: number, x2: number, y2: number) => {
+      for (let p = 0; p < 3; p++) {
+        ctx.strokeStyle = `rgba(252,250,242,${(0.28 + p * 0.14).toFixed(2)})`;
+        ctx.lineWidth = 5.5 - p * 1.3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x1 + (rnd() - 0.5) * 2.2, y1 + (rnd() - 0.5) * 2.2);
+        ctx.lineTo(x2 + (rnd() - 0.5) * 2.2, y2 + (rnd() - 0.5) * 2.2);
+        ctx.stroke();
+      }
+    };
+    const chalkRect = (x: number, y: number, w: number, h: number) => {
+      chalkLine(x, y, x + w, y);
+      chalkLine(x + w, y, x + w, y + h);
+      chalkLine(x + w, y + h, x, y + h);
+      chalkLine(x, y + h, x, y);
+    };
+    chalkRect(104, 192, 48, 32);
+    chalkRect(80, 158, 46, 32);
+    chalkRect(130, 158, 46, 32);
+    chalkRect(104, 124, 48, 32);
+    chalkRect(80, 90, 46, 32);
+    chalkRect(130, 90, 46, 32);
+    chalkLine(80, 88, 176, 88);
+    ctx.strokeStyle = 'rgba(252,250,242,0.65)';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(128, 88, 48, Math.PI, 0);
+    ctx.stroke();
+    for (const cy of [208, 140]) {
+      ctx.strokeStyle = 'rgba(252,250,242,0.7)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(128, cy, 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  bleedTransparentRgb(c);
+  return c;
+}
+
 function createProceduralAtlasMaterial(
   atlasTex: THREE.CanvasTexture,
-  tileSpan: number
+  tileSpan: number,
+  decal = false
 ): THREE.MeshStandardMaterial {
   const spanLit = tileSpan.toFixed(8);
   const maxGradLit = ((ATLAS_PADDING - 1) / ATLAS_SIZE).toFixed(8);
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: atlasTex,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 1.0,
-  });
+  const mat = new THREE.MeshStandardMaterial(
+    decal
+      ? {
+          color: 0xffffff,
+          map: atlasTex,
+          vertexColors: true,
+          roughness: 1.0,
+          metalness: 0.0,
+          transparent: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -4,
+          side: THREE.FrontSide,
+        }
+      : {
+          color: 0xffffff,
+          map: atlasTex,
+          vertexColors: true,
+          roughness: 1.0,
+          metalness: 1.0,
+        }
+  );
 
-  mat.customProgramCacheKey = () => 'river-market-procedural-atlas-v1';
+  mat.customProgramCacheKey = () => (decal ? 'river-market-decal-atlas-v1' : 'river-market-procedural-atlas-v1');
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -408,7 +690,23 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
   atlasTex.needsUpdate = true;
   textures.push(atlasTex);
 
+  // Six decal motifs in free atlas cells 10..15 of the SAME world atlas texture (zero extra texture memory)
+  const decalTiles = {} as Record<DecalKind, AtlasTileInfo>;
+  for (const kind of DECAL_KINDS) {
+    const rect = computeAtlasTileRect(DECAL_TILE_INDICES[kind], ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
+    drawPaddedAtlasTile(atlasCtx, createDecalTileCanvas(kind), rect);
+    decalTiles[kind] = {
+      u0: rect.u0,
+      v0: rect.v0,
+      rx: 1,
+      ry: 1,
+      roughness: DECAL_TILE_ROUGHNESS[kind],
+      metalness: 0,
+    };
+  }
+
   const atlasMaterial = regMat(createProceduralAtlasMaterial(atlasTex, tileSpan));
+  const decalMaterial = regMat(createProceduralAtlasMaterial(atlasTex, tileSpan, true));
 
   return {
     teakDark,
@@ -446,6 +744,8 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     atlasMaterial,
     atlasTiles,
     atlasSolidTile,
+    decalMaterial,
+    decalTiles,
     dispose: () => {
       textures.forEach((t) => t.dispose());
       materials.forEach((m) => m.dispose());

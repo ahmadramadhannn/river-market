@@ -23,6 +23,7 @@ import {
 } from './models/shopBoat';
 import { buildRiversideVillage } from './models/village';
 import type { VillagerRouteSpot } from './models/villagePlan';
+import { buildVillageAndDockDecals } from './models/decals';
 import { buildWarehouse } from './models/warehouse';
 import { buildWholesaler } from './models/wholesaler';
 import type { MaterialPalette } from './textures';
@@ -362,6 +363,11 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   );
   root.add(bakedShadows.mesh);
   disposers.push(bakedShadows.dispose);
+
+  // Sparse small decals on dock & village surfaces, merged per spatial zone onto the shared world atlas
+  const decals = buildVillageAndDockDecals(mat, worldOccluders);
+  root.add(decals.group);
+  disposers.push(decals.dispose);
 
   // Freeze static foliage parent transform
   freezeStaticObject(foliage.group);
