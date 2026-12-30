@@ -1,4 +1,4 @@
-import type { SessionId } from './types';
+import type { BoatStop, SessionId } from './types';
 
 export interface SessionWindow {
   id: SessionId;
@@ -44,6 +44,52 @@ export function getCurrentSession(minuteOfDay: number): SessionWindow | null {
 export function isShopOpen(day: number, minuteOfDay: number): boolean {
   if (isSunday(day)) return false;
   return getCurrentSession(minuteOfDay) !== null;
+}
+
+/**
+ * Schedule-driven market openness before manual override: Home Dock follows the three daily
+ * selling sessions; Village Stop welcomes shoppers all day on non-Sundays (as before).
+ */
+export function getMarketScheduleOpen(boatStop: BoatStop, day: number, minuteOfDay: number): boolean {
+  if (isSunday(day)) return false;
+  return boatStop === 'village' || getCurrentSession(minuteOfDay) !== null;
+}
+
+/**
+ * Identifies the current auto-open context (session at dock, whole day at village).
+ * Empty string when the schedule itself has the market closed.
+ */
+export function getMarketContextKey(boatStop: BoatStop, day: number, minuteOfDay: number): string {
+  if (!getMarketScheduleOpen(boatStop, day, minuteOfDay)) return '';
+  const scope = boatStop === 'village' ? 'day' : (getCurrentSession(minuteOfDay)?.id ?? 'session');
+  return `${boatStop}:${Math.max(1, Math.floor(day))}:${scope}`;
+}
+
+/**
+ * Manual close applies only to the auto-open context it was set in, so closing early
+ * auto-resets on the next session, next day, or after sailing to the other stop.
+ */
+export function isMarketManualClosed(
+  boatStop: BoatStop,
+  day: number,
+  minuteOfDay: number,
+  closeContext: string
+): boolean {
+  if (!closeContext) return false;
+  const key = getMarketContextKey(boatStop, day, minuteOfDay);
+  return key !== '' && key === closeContext;
+}
+
+export function isMarketOpenEffective(
+  boatStop: BoatStop,
+  day: number,
+  minuteOfDay: number,
+  closeContext: string
+): boolean {
+  return (
+    getMarketScheduleOpen(boatStop, day, minuteOfDay) &&
+    !isMarketManualClosed(boatStop, day, minuteOfDay, closeContext)
+  );
 }
 
 export function formatClock(minuteOfDay: number): string {

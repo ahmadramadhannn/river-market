@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getMarketContextKey } from '../shared/calendar';
 import { RiverMarketDB } from './db';
 
 test('SQLite transaction flow: purchase -> load -> sale -> void -> rest spoilage', () => {
@@ -151,3 +152,40 @@ test('boat upgrades, custom retail pricing/promos, and new-game reset persist pr
   }
 });
 
+
+test('market open/close manual override persists and scopes to session context', () => {
+  const db = new RiverMarketDB(':memory:');
+  try {
+    const initial = db.getState();
+    assert.equal(initial.shopCloseContext, '');
+    assert.equal(initial.shopOpen, true);
+
+    const s = db.savePoseAndClock({ advanceMinutes: 40 });
+    assert.equal(s.minuteOfDay, 400);
+    assert.equal(s.shopOpen, true);
+
+    const key = getMarketContextKey(s.boatStop, s.day, s.minuteOfDay);
+    const closed = db.updateSettings({ shopCloseContext: key });
+    assert.equal(closed.shopCloseContext, key);
+    assert.equal(closed.shopOpen, false);
+    assert.equal(db.getState().shopOpen, false);
+
+    assert.throws(() => db.updateSettings({ shopCloseContext: 'x'.repeat(60) }));
+
+    db.savePoseAndClock({ advanceMinutes: 180 });
+    const afterNoon = db.savePoseAndClock({ advanceMinutes: 120 });
+    assert.equal(afterNoon.minuteOfDay, 700);
+    assert.equal(afterNoon.shopOpen, true);
+    assert.equal(afterNoon.shopCloseContext, key);
+
+    const closedNoon = db.updateSettings({
+      shopCloseContext: getMarketContextKey('dock', afterNoon.day, afterNoon.minuteOfDay),
+    });
+    assert.equal(closedNoon.shopOpen, false);
+    assert.equal(db.updateSettings({ shopCloseContext: '' }).shopOpen, true);
+
+    assert.equal(db.resetGame().shopCloseContext, '');
+  } finally {
+    db.close();
+  }
+});

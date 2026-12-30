@@ -20,6 +20,7 @@ import {
   getCurrentSession,
   getCurrentVillageRoute,
   getDayName,
+  getMarketScheduleOpen,
   isMorningVillagePeriod,
   isSunday,
 } from '../../shared/calendar';
@@ -53,6 +54,8 @@ interface HudOverlayProps {
   onToggleView: () => void;
   onToggleMute: () => void;
   onToggleF3: () => void;
+  onToggleMarketOpen: () => void;
+  marketToggleBusy?: boolean;
   onTouchMove: (x: number, z: number) => void;
   notice: string | null;
 }
@@ -75,10 +78,14 @@ export function HudOverlay({
   onToggleView,
   onToggleMute,
   onToggleF3,
+  onToggleMarketOpen,
+  marketToggleBusy = false,
   onTouchMove,
   notice,
 }: HudOverlayProps) {
   const session = getCurrentSession(state.minuteOfDay);
+  const scheduleOpen = getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
+  const manualClosed = scheduleOpen && !state.shopOpen;
   const villageRoute = getCurrentVillageRoute(state.day, state.minuteOfDay);
   const morningPeriod = isMorningVillagePeriod(state.minuteOfDay);
   const sunday = isSunday(state.day);
@@ -220,8 +227,27 @@ export function HudOverlay({
                 {getDayName(state.day)} {formatClock(state.minuteOfDay)}
               </span>
               <span aria-hidden="true">·</span>
-              <span className={state.shopOpen ? 'text-river-700 font-semibold' : 'text-market-600 font-medium'}>
-                {sunday ? 'Closed (Sunday)' : session ? `${session.label} Session` : 'Between Sessions'}
+              <span
+                data-testid="hud-market-status"
+                className={
+                  state.shopOpen
+                    ? 'text-river-700 font-semibold'
+                    : manualClosed
+                    ? 'text-spice-600 font-semibold'
+                    : 'text-market-600 font-medium'
+                }
+              >
+                {state.shopOpen
+                  ? session
+                    ? `Open · ${session.label} Session`
+                    : state.boatStop === 'village'
+                    ? 'Open · Village Trading'
+                    : 'Open'
+                  : manualClosed
+                  ? 'Closed (Manual)'
+                  : sunday
+                  ? 'Closed (Sunday)'
+                  : 'Between Sessions'}
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -257,6 +283,45 @@ export function HudOverlay({
                   : villageRoute
                   ? `Home Dock (${villageRoute.demandSummary} Ready)`
                   : 'Home Dock'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 mt-2 pt-1.5 border-t border-rattan-200/70">
+              <button
+                type="button"
+                data-testid="hud-toggle-market"
+                disabled={!scheduleOpen || marketToggleBusy}
+                aria-pressed={!state.shopOpen}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleMarketOpen();
+                }}
+                title={
+                  scheduleOpen
+                    ? state.shopOpen
+                      ? 'Close market now — shoppers inside can still finish & check out (shortcut: O)'
+                      : 'Reopen market now (shortcut: O)'
+                    : 'Market auto-opens Mon–Sat during selling sessions: 06:00–09:00, 11:00–14:00, 16:00–19:00'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  !scheduleOpen
+                    ? 'bg-rattan-100 text-teak-700 opacity-75 cursor-not-allowed'
+                    : state.shopOpen
+                    ? 'bg-spice-600 text-paper-50 hover:opacity-90 cursor-pointer'
+                    : 'bg-river-700 text-paper-50 hover:bg-river-600 cursor-pointer'
+                }`}
+              >
+                <Store className="w-3 h-3" />
+                {state.shopOpen ? 'Close Market' : scheduleOpen ? 'Open Market' : 'Market Closed'}
+                {scheduleOpen && (
+                  <span className="rounded px-1 text-[10px] font-bold bg-black/15 leading-4">O</span>
+                )}
+              </button>
+              <span className="text-[11px] text-teak-700 leading-tight">
+                {state.shopOpen
+                  ? 'Accepting shoppers'
+                  : manualClosed
+                  ? 'No new arrivals · next session auto-opens'
+                  : 'Sessions 06–09 · 11–14 · 16–19'}
               </span>
             </div>
           </div>

@@ -129,6 +129,7 @@ export function PauseMenu({
           <div>WASD / Arrow keys to move · Hold Shift to run</div>
           <div>Drag mouse to look around · Press V to toggle camera view</div>
           <div>Press E near doors, boat, warehouse, motorbike, or house</div>
+          <div>Press O to open/close the market (stops new shoppers arriving)</div>
           <div>F3 toggles detailed stats · F4 draws collision boxes</div>
         </div>
 

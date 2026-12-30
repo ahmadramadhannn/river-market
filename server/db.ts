@@ -16,7 +16,7 @@ import {
   advanceClock,
   getCurrentSession,
   getNextRestTarget,
-  isShopOpen,
+  isMarketOpenEffective,
 } from '../shared/calendar';
 import {
   allocateFEFO,
@@ -102,6 +102,7 @@ export class RiverMarketDB {
         view_mode TEXT NOT NULL,
         area TEXT NOT NULL,
         boat_stop TEXT NOT NULL DEFAULT 'dock',
+        shop_close_context TEXT NOT NULL DEFAULT '',
         receipt_seq INTEGER NOT NULL
       );
 
@@ -180,6 +181,9 @@ export class RiverMarketDB {
     }
     if (!colNames.has('render_scale')) {
       this.db.exec('ALTER TABLE game_state ADD COLUMN render_scale INTEGER NOT NULL DEFAULT 100;');
+    }
+    if (!colNames.has('shop_close_context')) {
+      this.db.exec("ALTER TABLE game_state ADD COLUMN shop_close_context TEXT NOT NULL DEFAULT '';");
     }
   }
 
@@ -455,6 +459,8 @@ export class RiverMarketDB {
       .map((d) => buildDailyReport(d, allSales, allLedger));
 
     const currentSession = getCurrentSession(minuteOfDay);
+    const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
+    const shopCloseContext = String(row.shop_close_context ?? '');
 
     return {
       day,
@@ -487,9 +493,10 @@ export class RiverMarketDB {
       todayReport,
       pastReports,
       lowStockProductIds: findLowStockProductIds(batches),
-      shopOpen: isShopOpen(day, minuteOfDay),
+      shopOpen: isMarketOpenEffective(boatStop, day, minuteOfDay, shopCloseContext),
+      shopCloseContext,
       currentSession: currentSession ? currentSession.id : null,
-      boatStop: (String(row.boat_stop) === 'village' ? 'village' : 'dock') as BoatStop,
+      boatStop,
     };
   }
 
@@ -557,13 +564,23 @@ export class RiverMarketDB {
     });
   }
 
-  public updateSettings(input: { graphicsQuality?: GraphicsQuality; renderScale?: RenderScale }): GameStateSnapshot {
+  public updateSettings(input: {
+    graphicsQuality?: GraphicsQuality;
+    renderScale?: RenderScale;
+    shopCloseContext?: string;
+  }): GameStateSnapshot {
     return this.withTransaction(() => {
       if (input.graphicsQuality === 'high' || input.graphicsQuality === 'low') {
         this.db.prepare('UPDATE game_state SET graphics_quality = ? WHERE id = 1').run(input.graphicsQuality);
       }
       if (input.renderScale === 100 || input.renderScale === 75 || input.renderScale === 50) {
         this.db.prepare('UPDATE game_state SET render_scale = ? WHERE id = 1').run(input.renderScale);
+      }
+      if (input.shopCloseContext !== undefined) {
+        if (typeof input.shopCloseContext !== 'string' || input.shopCloseContext.length > 48) {
+          throw new GameError('Invalid shop close context.');
+        }
+        this.db.prepare('UPDATE game_state SET shop_close_context = ? WHERE id = 1').run(input.shopCloseContext);
       }
       return this.getSnapshotInternal();
     });

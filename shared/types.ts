@@ -191,7 +191,8 @@ export interface GameStateSnapshot {
   todayReport: DailyReport;
   pastReports: DailyReport[];
   lowStockProductIds: string[];
-  shopOpen: boolean;
+  shopOpen: boolean; // Effective market open (schedule AND not manually closed in current context)
+  shopCloseContext: string; // Context key of a manual close ('' = auto/open by schedule)
   currentSession: SessionId | null;
   boatStop: BoatStop;
 }

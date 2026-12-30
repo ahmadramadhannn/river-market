@@ -596,8 +596,7 @@ export class CustomerManager {
     // At Village Stopping Point, village kids & families walk up whenever it isn't Sunday
     // (surging to 5-6 during Morning Kids Breakfast 06:00-09:30 & Afternoon Family Dinner 15:00-19:00).
     const villageRoute = getCurrentVillageRoute(day, minuteOfDay);
-    const canSpawnAtVillage = boatStop === 'village' && day % 7 !== 0;
-    const canSpawn = boatStop === 'dock' ? shopOpen : canSpawnAtVillage;
+    const canSpawn = shopOpen;
 
     if (canSpawn && !isClockPaused) {
       const activeCount = this.customers.filter((c) => c.state !== 'leaving' && c.state !== 'walking_out').length;

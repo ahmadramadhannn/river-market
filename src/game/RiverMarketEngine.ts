@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getSunProgress, isShopOpen } from '../../shared/calendar';
+import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getSunProgress, isMarketOpenEffective, isShopOpen } from '../../shared/calendar';
 import {
   findNearestInteraction,
   moveWithCollisions,
@@ -81,6 +81,7 @@ export interface EngineCallbacks {
   onViewModeChange: (mode: 'first' | 'third') => void;
   onWeatherChange?: (weather: WeatherState) => void;
   onOrderPreviewsChange?: (previews: ProjectedCustomerOrder[]) => void;
+  onToggleShopOpen?: () => void;
   onEscape: () => void;
 }
 
@@ -158,6 +159,7 @@ export class RiverMarketEngine {
   private mode: 'title' | 'playing' | 'paused' = 'title';
   private panelOpen = false;
   private clockPaused = false;
+  private shopCloseContext = '';
   private graphicsQuality: GraphicsQuality = 'high';
   private renderScale: RenderScale = 100;
   private readonly basePixelRatio: number;
@@ -531,6 +533,10 @@ export class RiverMarketEngine {
       this.triggerNearestInteraction();
       return;
     }
+    if (key === 'o' && !e.repeat) {
+      this.callbacksRef.current.onToggleShopOpen?.();
+      return;
+    }
     this.keys.add(key);
   };
 
@@ -642,10 +648,14 @@ export class RiverMarketEngine {
     renderScale?: RenderScale;
     boatStop?: BoatStop;
     engineTier?: number;
+    shopCloseContext?: string;
     batches?: StockBatch[];
     pricing?: Record<string, ProductPricing>;
   }): void {
     this.day = data.day;
+    if (data.shopCloseContext !== undefined) {
+      this.shopCloseContext = data.shopCloseContext;
+    }
     const minuteDelta = Math.abs(data.minuteOfDay - this.minuteOfDay);
     this.minuteOfDay = data.minuteOfDay;
     this.reputation = data.reputation;
@@ -1004,7 +1014,8 @@ export class RiverMarketEngine {
 
   private step(dt: number): void {
     this.elapsed += dt;
-    const open = isShopOpen(this.day, this.minuteOfDay);
+    const scheduleOpen = isShopOpen(this.day, this.minuteOfDay);
+    const marketOpen = isMarketOpenEffective(this.boatStop, this.day, this.minuteOfDay, this.shopCloseContext);
 
     this.ambienceSyncAccumSec += dt;
     if (this.ambienceSyncAccumSec >= 0.25) {
@@ -1044,9 +1055,8 @@ export class RiverMarketEngine {
     this.world.shopBoatGroup.position.set(0, floatY, this.boatZ);
     this.world.shopBoatGroup.rotation.set(sailPitch, 0, floatRoll + sailRoll);
 
-    // Sync minimarket door open/closed state with selling session transitions or Village Stop arrivals
-    const effectiveOpen =
-      this.boatStop === 'village' ? this.day % 7 !== 0 : open;
+    // Sync minimarket door open/closed state with market open transitions (schedule or manual override)
+    const effectiveOpen = marketOpen;
     if (this.lastSessionOpen !== effectiveOpen) {
       if (effectiveOpen) {
         this.openDoors.add('boat_doors');
@@ -1379,7 +1389,7 @@ export class RiverMarketEngine {
       if (mp.trigger === 'door' && mp.doorId) {
         target = this.openDoors.has(mp.doorId) ? mp.openValue : mp.closedValue;
       } else if (mp.trigger === 'openSession') {
-        target = open ? mp.openValue : mp.closedValue;
+        target = scheduleOpen ? mp.openValue : mp.closedValue;
       } else if (mp.trigger === 'interact') {
         target = this.panelOpen ? mp.openValue : mp.closedValue;
       } else if (mp.trigger === 'lift') {
@@ -1416,7 +1426,7 @@ export class RiverMarketEngine {
       this.customers.update(
         dt,
         this.elapsed,
-        open,
+        marketOpen,
         this.reputation,
         this.mode !== 'playing' || this.clockPaused,
         _frustum,

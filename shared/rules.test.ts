@@ -17,7 +17,11 @@ import {
   formatClock,
   getCurrentSession,
   getCurrentVillageRoute,
+  getMarketContextKey,
+  getMarketScheduleOpen,
   getNextRestTarget,
+  isMarketManualClosed,
+  isMarketOpenEffective,
   isMorningVillagePeriod,
   isShopOpen,
   isSunday,
@@ -161,6 +165,43 @@ test('calendar sessions, Sunday closed, rest targets, and reputation', () => {
   assert.deepEqual(getNextRestTarget(1, 1100, 'next_session'), { day: 2, minuteOfDay: 360, daysCrossed: 1 });
   assert.equal(calculateReputationDelta({ served: true, missingItems: 0, timedOut: false }), 3);
   assert.equal(calculateReputationDelta({ served: false, missingItems: 2, timedOut: true }), -4);
+});
+
+test('market open/close schedule defaults and manual close override scoped to its session context', () => {
+  // Schedule defaults match legacy behavior at both stops
+  assert.equal(getMarketScheduleOpen('dock', 1, 400), true);
+  assert.equal(getMarketScheduleOpen('dock', 1, 600), false);
+  assert.equal(getMarketScheduleOpen('dock', 7, 400), false);
+  assert.equal(getMarketScheduleOpen('village', 1, 600), true);
+  assert.equal(getMarketScheduleOpen('village', 7, 600), false);
+  assert.equal(isMarketOpenEffective('dock', 1, 400, ''), true);
+  assert.equal(isMarketOpenEffective('village', 1, 600, ''), true);
+
+  // Manual close during Morning session closes dock immediately and persists through the session
+  const morningKey = getMarketContextKey('dock', 1, 400);
+  assert.equal(morningKey, 'dock:1:morning');
+  assert.equal(isMarketManualClosed('dock', 1, 539, morningKey), true);
+  assert.equal(isMarketOpenEffective('dock', 1, 539, morningKey), false);
+
+  // Manual close never forces the market open outside schedule sessions
+  assert.equal(isMarketManualClosed('dock', 1, 600, morningKey), false);
+  assert.equal(isMarketOpenEffective('dock', 1, 600, morningKey), false);
+
+  // Auto-resets on the next session, next day, or when moored at the other stop
+  assert.equal(isMarketManualClosed('dock', 1, 660, morningKey), false);
+  assert.equal(isMarketOpenEffective('dock', 1, 660, morningKey), true);
+  assert.equal(isMarketOpenEffective('dock', 2, 400, morningKey), true);
+  assert.equal(isMarketOpenEffective('village', 1, 450, morningKey), true);
+
+  // Village manual close applies all day there and auto-resets next non-Sunday day
+  const villageKey = getMarketContextKey('village', 1, 450);
+  assert.equal(villageKey, 'village:1:day');
+  assert.equal(isMarketOpenEffective('village', 1, 1100, villageKey), false);
+  assert.equal(isMarketOpenEffective('village', 2, 1100, villageKey), true);
+
+  // Sunday stays closed regardless of context strings
+  assert.equal(isMarketOpenEffective('village', 7, 700, ''), false);
+  assert.equal(isMarketOpenEffective('dock', 7, 400, ''), false);
 });
 
 test('village stopping point schedules morning kids breakfast and afternoon family dinner runs', () => {

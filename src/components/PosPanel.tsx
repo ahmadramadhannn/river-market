@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Minus, Plus, ReceiptText, RotateCcw, Search, Tag, Trash2, X } from 'lucide-react';
 import { CATEGORY_LABELS, CATEGORY_ORDER, PRODUCT_MAP, PRODUCTS } from '../../shared/catalog';
-import { formatClock } from '../../shared/calendar';
+import { formatClock, getMarketScheduleOpen } from '../../shared/calendar';
 import {
   clampCustomRetailPrice,
   formatRupiah,
@@ -57,6 +57,8 @@ export function PosPanel({
   const [receipt, setReceipt] = useState<SaleRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const manualClosed =
+    !state.shopOpen && getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
 
   const stockCounts = useMemo(() => getProductStockCounts(state.batches), [state.batches]);
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null;
@@ -201,10 +203,12 @@ export function PosPanel({
                 Floating Minimarket POS
               </h2>
               <p className="text-xs text-teak-700 mt-1 tabular-nums">
-                {state.boatStop === 'village'
+                {state.boatStop === 'village' && state.shopOpen
                   ? 'Moored at Halte Desa Seberang · Villagers coming aboard · Clock keeps running'
                   : state.shopOpen
                   ? 'Open for business · Clock keeps running while serving'
+                  : manualClosed
+                  ? 'Market closed manually · Shoppers inside can still check out · Press O to reopen'
                   : 'Outside selling hours · Clock keeps running while serving'}
               </p>
             </div>
@@ -317,7 +321,9 @@ export function PosPanel({
                 </div>
                 {customers.length === 0 ? (
                   <p className="text-xs text-teak-700">
-                    {state.boatStop === 'village'
+                    {manualClosed
+                      ? 'Market is closed manually — no new shoppers will arrive. Shoppers already inside can still be served. Press O to reopen.'
+                      : state.boatStop === 'village'
                       ? 'Village kids and families are walking down the Halte Desa pier into the minimarket.'
                       : state.shopOpen
                       ? 'Customers are arriving by boat and walking inside. You can also ring up a walk-up sale anytime.'

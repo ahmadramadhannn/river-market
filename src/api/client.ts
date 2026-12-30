@@ -105,7 +105,7 @@ export function useGameMutations() {
   });
 
   const updateSettings = useMutation({
-    mutationFn: (payload: { graphicsQuality?: GraphicsQuality; renderScale?: RenderScale }) =>
+    mutationFn: (payload: { graphicsQuality?: GraphicsQuality; renderScale?: RenderScale; shopCloseContext?: string }) =>
       apiRequest<GameStateSnapshot>('/settings', { method: 'POST', body: JSON.stringify(payload) }),
     onSuccess: setSnapshot,
   });

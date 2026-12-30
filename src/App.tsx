@@ -8,7 +8,13 @@ import {
   RouterProvider,
   useNavigate,
 } from '@tanstack/react-router';
-import { advanceClock, isMorningVillagePeriod, isShopOpen } from '../shared/calendar';
+import {
+  advanceClock,
+  getMarketContextKey,
+  getMarketScheduleOpen,
+  isMarketOpenEffective,
+  isMorningVillagePeriod,
+} from '../shared/calendar';
 import type { InteractionZone } from '../shared/collision';
 import type {
   ActiveCustomerData,
@@ -41,6 +47,7 @@ function RiverMarketShell() {
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RiverMarketEngine | null>(null);
+  const marketTogglePendingRef = useRef(false);
   const latestClockRef = useRef<{ day: number; minuteOfDay: number; pendingAdvance: number }>({
     day: 1,
     minuteOfDay: 360,
@@ -107,6 +114,7 @@ function RiverMarketShell() {
     setDisplayClock({ day: serverState.day, minuteOfDay: serverState.minuteOfDay });
     setViewMode(serverState.pose.viewMode);
     engineRef.current?.syncState({
+      shopCloseContext: serverState.shopCloseContext,
       day: serverState.day,
       minuteOfDay: serverState.minuteOfDay,
       reputation: serverState.reputation,
@@ -163,6 +171,7 @@ function RiverMarketShell() {
       setDisplayClock({ day: next.day, minuteOfDay: next.minuteOfDay });
       if (engineRef.current && serverState) {
         engineRef.current.syncState({
+          shopCloseContext: serverState.shopCloseContext,
           day: next.day,
           minuteOfDay: next.minuteOfDay,
           reputation: serverState.reputation,
@@ -194,6 +203,9 @@ function RiverMarketShell() {
       if (which === 'f3') setShowF3((v) => !v);
     },
     onViewModeChange: (v) => setViewMode(v),
+    onToggleShopOpen: () => {
+      void handleToggleMarketOpen();
+    },
     onWeatherChange: (w) => setWeather(w),
     onEscape: () => {
       if (panel !== null) {
@@ -215,6 +227,7 @@ function RiverMarketShell() {
       serverState.minuteOfDay
     );
     engine.syncState({
+      shopCloseContext: serverState.shopCloseContext,
       day: serverState.day,
       minuteOfDay: serverState.minuteOfDay,
       reputation: serverState.reputation,
@@ -298,6 +311,33 @@ function RiverMarketShell() {
     showNotice(`Render scale set to ${scale}%.`);
   };
 
+  const handleToggleMarketOpen = async () => {
+    if (!serverState || marketTogglePendingRef.current) return;
+    const { day, minuteOfDay } = latestClockRef.current;
+    const { boatStop } = serverState;
+    const effOpen = isMarketOpenEffective(boatStop, day, minuteOfDay, serverState.shopCloseContext);
+    const scheduleOpen = getMarketScheduleOpen(boatStop, day, minuteOfDay);
+
+    if (!effOpen && !scheduleOpen) {
+      showNotice('Outside selling sessions — market auto-opens Mon–Sat at 06:00, 11:00 and 16:00.');
+      return;
+    }
+
+    marketTogglePendingRef.current = true;
+    try {
+      await mutations.updateSettings.mutateAsync({
+        shopCloseContext: effOpen ? getMarketContextKey(boatStop, day, minuteOfDay) : '',
+      });
+      showNotice(
+        effOpen
+          ? 'Market closed — no new shoppers arriving. Shoppers inside can still finish & pay.'
+          : 'Market open — customers are arriving again.'
+      );
+    } finally {
+      marketTogglePendingRef.current = false;
+    }
+  };
+
   const handleTravel = async (supplierId: SupplierId) => {
     const res = await mutations.travel.mutateAsync(supplierId);
     engineRef.current?.triggerTravelEffect();
@@ -376,7 +416,12 @@ function RiverMarketShell() {
         ...serverState,
         day: displayClock.day,
         minuteOfDay: displayClock.minuteOfDay,
-        shopOpen: isShopOpen(displayClock.day, displayClock.minuteOfDay),
+        shopOpen: isMarketOpenEffective(
+          serverState.boatStop,
+          displayClock.day,
+          displayClock.minuteOfDay,
+          serverState.shopCloseContext
+        ),
       }
     : null;
 
@@ -454,6 +499,10 @@ function RiverMarketShell() {
             setMuted(next);
             setAudioMuted(next);
           }}
+          onToggleMarketOpen={() => {
+            void handleToggleMarketOpen();
+          }}
+          marketToggleBusy={mutations.updateSettings.isPending}
           onToggleF3={() => setShowF3((prev) => !prev)}
           onTouchMove={(x, z) => engineRef.current?.setTouchMove(x, z)}
           notice={notice}

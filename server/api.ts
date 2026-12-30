@@ -35,6 +35,7 @@ export function createApiApp(db: RiverMarketDB) {
     const body = (await c.req.json().catch(() => ({}))) as {
       graphicsQuality?: GraphicsQuality;
       renderScale?: RenderScale;
+      shopCloseContext?: string;
     };
     return c.json(db.updateSettings(body));
   });
