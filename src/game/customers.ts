@@ -89,6 +89,8 @@ export interface SimCustomer {
   bobPhase: number;
   radius: number;
   boatZAnchor: number;
+  // True for outside shoppers turned away at closing time (never entered the barge)
+  turnedAway?: boolean;
 }
 
 // 6 mooring berths along the minimarket's south river edge relative to boatZ = 6.2 (+5.5 / +8.1 offset)
@@ -207,8 +209,15 @@ export class CustomerManager {
    * Immediately replaces active shoppers when sailing between Home Dock and Halte Desa Seberang
    * so arrivals immediately greet boat customers or village kids/families!
    */
-  public reseedForStop(stop: BoatStop, reputation: number, minuteOfDay: number): void {
+  public reseedForStop(
+    stop: BoatStop,
+    reputation: number,
+    minuteOfDay: number,
+    shopOpen = true
+  ): void {
     this.clearAll();
+    this.spawnTimer = 2.0;
+    if (!shopOpen) return;
     const targetBoatZ = stop === 'village' ? BOAT_VILLAGE_Z : BOAT_DOCK_Z;
     if (stop === 'dock') {
       for (let i = 0; i < 4; i++) {
@@ -220,7 +229,6 @@ export class CustomerManager {
         this.spawnCustomer(reputation, i < 2, 'village', targetBoatZ, minuteOfDay);
       }
     }
-    this.spawnTimer = 2.0;
   }
 
   public clearAll(): void {
@@ -652,6 +660,7 @@ export class CustomerManager {
           if (!pastDoorway) {
             c.browsePause = 0;
             c.reactionTimer = 0;
+            c.turnedAway = true;
             c.state = 'walking_out';
             c.reaction = 'walk';
             if (c.kind === 'boat') {

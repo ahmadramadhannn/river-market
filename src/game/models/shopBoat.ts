@@ -440,7 +440,10 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const doorFrameIm = new THREE.InstancedMesh(doorFrameGeo, mat.teakDark, 4);
   doorFrameIm.name = 'boat_door_frames_instanced';
   doorFrameIm.frustumCulled = false;
-  const doorGlassIm = new THREE.InstancedMesh(doorGlassGeo, mat.chillerGlass, 4);
+  const doorGlassMat = mat.chillerGlass.clone();
+  const DOOR_GLASS_OPEN_COLOR = new THREE.Color(0x99d6e0);
+  const DOOR_GLASS_CLOSED_COLOR = new THREE.Color(0x31494f);
+  const doorGlassIm = new THREE.InstancedMesh(doorGlassGeo, doorGlassMat, 4);
   doorGlassIm.name = 'boat_door_glass_instanced';
   doorGlassIm.frustumCulled = false;
   group.add(doorFrameIm, doorGlassIm);
@@ -448,7 +451,8 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const makeDoor = (name: string, closedX: number, openX: number, pz: number) => {
     const pivot = new THREE.Group();
     pivot.name = name;
-    pivot.position.set(openX, 1.68, pz);
+    // Bottom of the 2.25m panel sits flush on the deck (local y 0.5) so closed doors seal to the floor
+    pivot.position.set(openX, 1.625, pz);
     group.add(pivot);
     doorPivots.push(pivot);
     movingParts.push({
@@ -536,16 +540,22 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   };
   updateDynamicInstances(0);
 
-  // Roll-down window shutters covering the 6 open-air storefront window bands when market closes
+  // Roll-down window shutters covering the 6 open-air storefront window bands when market closes,
+  // plus 2 transom shutters that seal the strip above the north (dock) & south (river) doorways
   const SHUTTER_TOP = 3.2;
-  const SHUTTER_BOTTOM = 1.54;
-  const shutterSpecs: Array<{ x: number; z: number; sx: number; sz: number }> = [
-    { x: -6.285, z: -0.15, sx: 0.05, sz: 5.75 },
-    { x: 6.285, z: -0.15, sx: 0.05, sz: 5.75 },
-    { x: -4.0, z: -3.135, sx: 4.3, sz: 0.05 },
-    { x: 4.0, z: -3.135, sx: 4.3, sz: 0.05 },
-    { x: -4.0, z: 2.855, sx: 4.3, sz: 0.05 },
-    { x: 4.0, z: 2.855, sx: 4.3, sz: 0.05 },
+  const WINDOW_SHUTTER_H = SHUTTER_TOP - 1.54;
+  const TRANSOM_SHUTTER_H = SHUTTER_TOP - 2.73;
+  const shutterSpecs: Array<{ x: number; z: number; sx: number; sz: number; h: number }> = [
+    { x: -6.285, z: -0.15, sx: 0.05, sz: 5.75, h: WINDOW_SHUTTER_H },
+    { x: 6.285, z: -0.15, sx: 0.05, sz: 5.75, h: WINDOW_SHUTTER_H },
+    { x: -4.0, z: -3.135, sx: 4.3, sz: 0.05, h: WINDOW_SHUTTER_H },
+    { x: 4.0, z: -3.135, sx: 4.3, sz: 0.05, h: WINDOW_SHUTTER_H },
+    { x: -4.0, z: 2.855, sx: 4.3, sz: 0.05, h: WINDOW_SHUTTER_H },
+    { x: 4.0, z: 2.855, sx: 4.3, sz: 0.05, h: WINDOW_SHUTTER_H },
+    // Transom shutters span the full recess from outer wall plane back to the door frames
+    // so no sightline slips over the door tops when closed
+    { x: 0, z: -2.98, sx: 3.56, sz: 0.36, h: TRANSOM_SHUTTER_H },
+    { x: 0, z: 2.68, sx: 3.56, sz: 0.36, h: TRANSOM_SHUTTER_H },
   ];
   const shutterGeo = createBox(1, 1, 1);
   const shutterCanvas = document.createElement('canvas');
@@ -582,11 +592,17 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   let shutterInit = false;
   const shutterDummy = new THREE.Object3D();
   const updateShutterInstances = () => {
+    // Closed doors frost & darken the glass so the shut shop reads as closed from outside
+    const closed = shutterProgress;
+    doorGlassMat.opacity = 0.55 + 0.37 * closed;
+    doorGlassMat.roughness = 0.14 + 0.46 * closed;
+    doorGlassMat.color.lerpColors(DOOR_GLASS_OPEN_COLOR, DOOR_GLASS_CLOSED_COLOR, closed);
+
     shutterIm.visible = shutterProgress > 0.005;
     if (!shutterIm.visible) return;
-    const h = Math.max(0.001, (SHUTTER_TOP - SHUTTER_BOTTOM) * shutterProgress);
     for (let i = 0; i < shutterSpecs.length; i++) {
       const s = shutterSpecs[i];
+      const h = Math.max(0.001, s.h * shutterProgress);
       shutterDummy.position.set(s.x, SHUTTER_TOP - h / 2, s.z);
       shutterDummy.rotation.set(0, 0, 0);
       shutterDummy.scale.set(s.sx, h, s.sz);
@@ -625,7 +641,8 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
   const setNightGlow = (glow: number, elapsed: number) => {
     const g = Math.max(0, Math.min(1.25, glow));
     const flicker = 1 + Math.sin(elapsed * 5.1) * 0.035 + Math.sin(elapsed * 11.3) * 0.015;
-    interiorLight.intensity = g * 20.0;
+    // Dim interior lighting when the shutters are down so the closed shop looks dark inside
+    interiorLight.intensity = g * 20.0 * (1 - 0.8 * shutterProgress);
     porchLight.intensity = g * 12.0 * flicker;
     dockPorchLight.intensity = g * 10.5 * flicker;
     updateDynamicInstances(elapsed);
@@ -652,6 +669,7 @@ export function buildShopBoat(mat: MaterialPalette, ox = 0, oy = -0.35, oz = 6.2
       shutterGeo.dispose();
       shutterTex.dispose();
       shutterMat.dispose();
+      doorGlassMat.dispose();
       gangplankGeo.dispose();
       wheelRimGeo.dispose();
       wheelSpokesGeo.dispose();
