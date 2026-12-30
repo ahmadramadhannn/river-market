@@ -785,10 +785,9 @@ export class RiverMarketEngine {
           // Staff exit: slide the door open just long enough to step out; market stays closed
           this.staffExitDoor = zone.id === 'zone_boat_door_dock' ? 'dock' : 'river';
           this.staffExitTimer = 0;
-          playWoodClick();
-          return;
         }
-        this.callbacksRef.current.onToggleShopOpen?.();
+        // Closed to outsiders: the door is locked; reopen via the O hotkey or the HUD button
+        playWoodClick();
         return;
       }
       if (this.openDoors.has(zone.doorId)) {
@@ -1273,7 +1272,7 @@ export class RiverMarketEngine {
             hint: insideBoat
               ? 'Press E to open door and step out'
               : getMarketScheduleOpen(this.boatStop, this.day, this.minuteOfDay)
-              ? 'Press E or O to reopen market'
+              ? 'Locked — press O to reopen market'
               : 'Closed outside selling sessions',
           });
         } else {
