@@ -1310,7 +1310,7 @@ export class RiverMarketEngine {
     _frustum.setFromProjectionMatrix(_projScreen);
 
     // Frustum + occlusion culling for minimarket interior (plus foliage LOD)
-    this.world.updateLod(camX, camZ, this.camera, _frustum);
+    this.world.updateLod(this.camera, _frustum);
 
     this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
 

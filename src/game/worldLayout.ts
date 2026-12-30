@@ -32,7 +32,7 @@ export interface WorldBuild {
   setBoatVisualStop: (stop: BoatStop) => void;
   syncBoatStock: (boatQuantities: Record<string, number>) => void;
   setNightGlow: (glow: number, elapsed: number) => void;
-  updateLod: (camX: number, camZ: number, camera: THREE.Camera, frustum: THREE.Frustum) => void;
+  updateLod: (camera: THREE.Camera, frustum: THREE.Frustum) => void;
   areShelfPropsVisible: () => boolean;
   grids: Record<BoatStop, SpatialGrid>;
   interactionsByStop: Record<BoatStop, InteractionZone[]>;
@@ -403,14 +403,8 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     return frustum.intersectsBox(interiorWorldBox);
   };
 
-  const updateLod = (
-    camX: number,
-    camZ: number,
-    camera: THREE.Camera,
-    frustum: THREE.Frustum
-  ) => {
+  const updateLod = (camera: THREE.Camera, frustum: THREE.Frustum) => {
     shopBoat.setShelfPropsVisible(isBoatInteriorVisible(camera, frustum));
-    foliage.updateLod(camX, camZ);
   };
 
   return {

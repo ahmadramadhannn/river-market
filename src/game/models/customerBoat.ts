@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { LOD_DIST_LOW, LOD_DIST_MED } from '../../../shared/lod';
+import { BOAT_LOD_DIST_LOW, BOAT_LOD_DIST_MED } from '../../../shared/lod';
 import type { MaterialPalette } from '../textures';
 
 // Single shared vertex-colored material for ALL moored & customer sampan boats (1 draw call per boat!)
@@ -98,9 +98,24 @@ export function buildCustomerBoatMesh(_mat: MaterialPalette, hullColorHex = '#6b
   return group;
 }
 
+const SAMPAN_HULL_SPEC = {
+  body: (color: string): ColoredBoxSpec => ({ w: 1.15, h: 0.28, d: 2.2, color, position: [0, 0.05, 0] }),
+  bow: (color: string): ColoredBoxSpec => ({ w: 0.75, h: 0.34, d: 0.72, color, position: [0, 0.14, 1.3], rotation: [-0.28, 0, 0] }),
+  stern: (color: string): ColoredBoxSpec => ({ w: 0.75, h: 0.34, d: 0.72, color, position: [0, 0.14, -1.3], rotation: [0.28, 0, 0] }),
+};
+
+function gunwaleSpecs(thickness = 0.1): ColoredBoxSpec[] {
+  return [
+    { w: thickness, h: 0.2, d: 2.35, color: '#4d321d', position: [-0.55, 0.24, 0] },
+    { w: thickness, h: 0.2, d: 2.35, color: '#4d321d', position: [0.55, 0.24, 0] },
+  ];
+}
+
 /**
  * 3-tier distance-based THREE.LOD sampan boat — EVERY tier is exactly 1 draw call
  * sharing ONE single vertex-colored material across all moored & customer boats!
+ * Every tier keeps the open hull (prows + side gunwales over an exposed floor) so a distant
+ * boat never degrades into a flat plank, and switches far beyond normal dock viewing range.
  */
 export function buildCustomerBoatLod(
   _mat: MaterialPalette,
@@ -110,27 +125,32 @@ export function buildCustomerBoatLod(
   lod.name = 'customer_sampan_lod';
 
   const high = buildMergedColoredMesh('sampan_high', [
-    { w: 1.15, h: 0.28, d: 2.2, color: hullColorHex, position: [0, 0.05, 0] },
-    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, 1.3], rotation: [-0.28, 0, 0] },
-    { w: 0.75, h: 0.34, d: 0.72, color: hullColorHex, position: [0, 0.14, -1.3], rotation: [0.28, 0, 0] },
-    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [-0.55, 0.24, 0] },
-    { w: 0.1, h: 0.2, d: 2.35, color: '#4d321d', position: [0.55, 0.24, 0] },
+    SAMPAN_HULL_SPEC.body(hullColorHex),
+    SAMPAN_HULL_SPEC.bow(hullColorHex),
+    SAMPAN_HULL_SPEC.stern(hullColorHex),
+    ...gunwaleSpecs(),
     { w: 1.05, h: 0.06, d: 0.35, color: '#a87d4e', position: [0, 0.2, -0.15] },
     { w: 0.55, h: 0.22, d: 0.42, color: '#c8aa74', position: [0, 0.26, 0.72] },
   ]);
 
   const med = buildMergedColoredMesh('sampan_med', [
-    { w: 1.12, h: 0.3, d: 3.05, color: hullColorHex, position: [0, 0.08, 0] },
-    { w: 1.18, h: 0.14, d: 2.45, color: '#4d321d', position: [0, 0.24, 0] },
+    SAMPAN_HULL_SPEC.body(hullColorHex),
+    SAMPAN_HULL_SPEC.bow(hullColorHex),
+    SAMPAN_HULL_SPEC.stern(hullColorHex),
+    ...gunwaleSpecs(0.13),
+    { w: 0.55, h: 0.22, d: 0.42, color: '#c8aa74', position: [0, 0.26, 0.72] },
   ]);
 
   const low = buildMergedColoredMesh('sampan_low', [
-    { w: 1.1, h: 0.34, d: 3.0, color: hullColorHex, position: [0, 0.1, 0] },
+    SAMPAN_HULL_SPEC.body(hullColorHex),
+    SAMPAN_HULL_SPEC.bow(hullColorHex),
+    SAMPAN_HULL_SPEC.stern(hullColorHex),
+    ...gunwaleSpecs(0.16),
   ]);
 
   lod.addLevel(high.mesh, 0);
-  lod.addLevel(med.mesh, LOD_DIST_MED);
-  lod.addLevel(low.mesh, LOD_DIST_LOW);
+  lod.addLevel(med.mesh, BOAT_LOD_DIST_MED, 0.15);
+  lod.addLevel(low.mesh, BOAT_LOD_DIST_LOW, 0.15);
 
   return {
     lod,

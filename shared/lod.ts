@@ -4,6 +4,11 @@ export const LOD_DIST_MED = 12.0;
 export const LOD_DIST_LOW = 24.0;
 export const LOD_HYSTERESIS = 1.8;
 
+// Sampan hull LOD tiers use their own far-out thresholds: lower tiers must never drop the
+// open-hull silhouette (prows, gunwales, interior floor) that makes a boat read as a boat.
+export const BOAT_LOD_DIST_MED = 36.0;
+export const BOAT_LOD_DIST_LOW = 80.0;
+
 export const SHELF_PROPS_SHOW_DIST = 17.5;
 export const SHELF_PROPS_HIDE_DIST = 20.0;
 

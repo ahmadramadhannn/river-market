@@ -1,13 +1,11 @@
 import * as THREE from 'three';
 import type { WorldCollider } from '../../../shared/collision';
-import { distanceSq2, shouldShowSmallProps } from '../../../shared/lod';
 import { freezeStaticObject } from '../baking';
 import type { MaterialPalette } from '../textures';
 
 export interface FoliageBuild {
   group: THREE.Group;
   colliders: WorldCollider[];
-  updateLod: (camX: number, camZ: number) => void;
   dispose: () => void;
 }
 
@@ -171,18 +169,9 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
     });
   });
 
-  // Approximate centroid of dock/warehouse wooden crates for distance culling
-  const cratesCenterX = 3.5;
-  const cratesCenterZ = -1.6;
-  const updateLod = (camX: number, camZ: number) => {
-    const distSq = distanceSq2(camX, camZ, cratesCenterX, cratesCenterZ);
-    crates.visible = shouldShowSmallProps(distSq, crates.visible);
-  };
-
   return {
     group,
     colliders,
-    updateLod,
     dispose: () => {
       trunkGeo.dispose();
       frondGeo.dispose();
