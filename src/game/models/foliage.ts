@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { WorldCollider } from '../../../shared/collision';
 import { freezeStaticObject } from '../baking';
 import type { MaterialPalette } from '../textures';
+import { applyPalmFrondWind, applyReedWind, type WindTimeUniform } from '../wind';
 import { VILLAGE_EXTRA_PALMS, VILLAGE_SCENIC_BANK_PALMS } from './villagePlan';
 
 export interface FoliageBuild {
@@ -13,7 +14,7 @@ export interface FoliageBuild {
 /**
  * Instanced coconut palms, riverside reeds, crates, and wooden barrels (1 draw call per repeated shape).
  */
-export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuild {
+export function buildInstancedFoliageAndProps(mat: MaterialPalette, windTime?: WindTimeUniform): FoliageBuild {
   const group = new THREE.Group();
   group.name = 'instanced_foliage_props';
 
@@ -39,6 +40,7 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
   trunks.name = 'instanced_palm_trunks';
 
   const frondCount = palmCoords.length * 7;
+  const frondWind = new Float32Array(frondCount * 2);
   const frondGeo = new THREE.ConeGeometry(0.62, 3.1, 4);
   frondGeo.scale(1, 1, 0.22);
   frondGeo.translate(0, 1.5, 0);
@@ -70,6 +72,8 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
       fronds.setMatrixAt(fIdx, dummy.matrix);
       color.setHex(f % 3 === 0 ? 0x569643 : f % 3 === 1 ? 0x3e7832 : 0x67a34b);
       fronds.setColorAt(fIdx, color);
+      frondWind[fIdx * 2] = i * 1.37 + f * 0.83;
+      frondWind[fIdx * 2 + 1] = 0.8 + ((i + f) % 5) * 0.1;
       fIdx++;
     }
 
@@ -84,8 +88,14 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
   trunks.instanceMatrix.needsUpdate = true;
   fronds.instanceMatrix.needsUpdate = true;
   if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
+  frondGeo.setAttribute('aWind', new THREE.InstancedBufferAttribute(frondWind, 2));
+  if (windTime) {
+    applyPalmFrondWind(mat.palmLeaf, windTime);
+    applyReedWind(mat.reed, windTime);
+  }
   trunks.computeBoundingSphere();
   fronds.computeBoundingSphere();
+  fronds.boundingSphere!.radius += 0.45;
   freezeStaticObject(trunks);
   freezeStaticObject(fronds);
   group.add(trunks, fronds);
@@ -97,6 +107,7 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
     reedPositions.push([x + Math.sin(x) * 0.5, 1.05]);
     reedPositions.push([x + 0.7, 19.8 + Math.cos(x) * 0.45]);
   }
+  const reedWind = new Float32Array(reedPositions.length * 2);
   const reedGeo = new THREE.ConeGeometry(0.18, 1.25, 4);
   reedGeo.translate(0, 0.5, 0);
   const reeds = new THREE.InstancedMesh(reedGeo, mat.reed, reedPositions.length);
@@ -108,9 +119,13 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette): FoliageBuil
     dummy.scale.set(1 + (i % 3) * 0.2, 0.8 + (i % 4) * 0.18, 1);
     dummy.updateMatrix();
     reeds.setMatrixAt(i, dummy.matrix);
+    reedWind[i * 2] = i * 0.73 + x * 0.19;
+    reedWind[i * 2 + 1] = 0.8 + (i % 5) * 0.1;
   });
+  reedGeo.setAttribute('aWind', new THREE.InstancedBufferAttribute(reedWind, 2));
   reeds.instanceMatrix.needsUpdate = true;
   reeds.computeBoundingSphere();
+  reeds.boundingSphere!.radius += 0.25;
   freezeStaticObject(reeds);
   group.add(reeds);
 

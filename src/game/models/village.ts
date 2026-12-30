@@ -27,6 +27,8 @@ export interface VillageBuild {
   staticZoneNames: string[];
   /** Small-detail baked zones hidden at distance by worldLayout.updateLod. */
   detailZoneNames: string[];
+  /** Cloth parts built into dedicated wind-shader zone meshes (1 draw call per zone). */
+  laundryZoneParts: Array<{ zoneName: string; parts: StaticPartSpec[] }>;
   /** Single instanced garden-crop mesh (also distance-culled in updateLod). */
   cropMesh: THREE.InstancedMesh | null;
   postBoxes: InstancedBoxSpec[];
@@ -936,8 +938,9 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
     { x: -8.46, y: GROUND_Y + 0.56, z: 20.76, w: 0.09, h: 1.12, d: 0.09 }
   );
 
-  // ── Laundry lines (poles instanced; cloth merged into 2 distance-hidden detail zones) ──
+  // ── Laundry lines (poles instanced; cloth in 2 wind-shader detail zones, 1 draw call each) ──
   const clothColors = ['#e07a5f', '#81b29a', '#f2cc8f', '#6d98ba', '#d8b46d', '#e8e4d8', '#b85c38'];
+  const laundryZoneMap = new Map<string, StaticPartSpec[]>();
   VILLAGE_LAUNDRY_YARDS.forEach((y, yi) => {
     groundParts.push({
       name: `laundry_line_rope_${yi}`,
@@ -955,15 +958,21 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
         d: 0.11,
       });
     }
-    const clothZone = getZone(y.x < 0 ? 'village_detail_laundry_w' : 'village_detail_laundry_e');
+    const zoneKey = y.x < 0 ? 'village_detail_laundry_w' : 'village_detail_laundry_e';
+    let clothZone = laundryZoneMap.get(zoneKey);
+    if (!clothZone) {
+      clothZone = [];
+      laundryZoneMap.set(zoneKey, clothZone);
+    }
     const pieces = 5;
     for (let c = 0; c < pieces; c++) {
       const cx = y.x - y.span * 0.36 + (c / (pieces - 1)) * y.span * 0.72;
+      const h = 0.66 - (c % 2) * 0.12;
       clothZone.push({
         name: `laundry_cloth_${yi}_${c}`,
-        geometry: createBox(0.44, 0.66 - (c % 2) * 0.12, 0.03),
+        geometry: new THREE.BoxGeometry(0.44, h, 0.03, 1, 4, 1),
         material: getFlatMat(clothColors[(yi * 3 + c) % clothColors.length], 0.9),
-        position: [cx, GROUND_Y + 1.98 - (0.66 - (c % 2) * 0.12) * 0.5, y.z],
+        position: [cx, GROUND_Y + 1.98 - h * 0.5, y.z],
         rotation: [0.05 * ((c % 3) - 1), 0, 0],
       });
     }
@@ -1110,6 +1119,7 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
     group,
     staticZoneNames,
     detailZoneNames,
+    laundryZoneParts: Array.from(laundryZoneMap.entries()).map(([zoneName, parts]) => ({ zoneName, parts })),
     cropMesh,
     postBoxes,
     colliders,

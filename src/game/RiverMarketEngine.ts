@@ -1047,6 +1047,7 @@ export class RiverMarketEngine {
     this.scene.environmentIntensity =
       THREE.MathUtils.lerp(0.95, 0.65, sw.rainIntensity) * THREE.MathUtils.lerp(1.0, 0.14, twilightMix);
     this.world.setNightGlow(this.smoothNightGlow, this.elapsed);
+    this.world.setWindTime(this.elapsed);
   }
 
   private startLoop(): void {

@@ -24,6 +24,7 @@ import {
 import { buildRiversideVillage } from './models/village';
 import type { VillagerRouteSpot } from './models/villagePlan';
 import { buildVillageAndDockDecals } from './models/decals';
+import { buildLaundryWindZone, createLaundryWindMaterial, type WindTimeUniform } from './wind';
 import { buildWarehouse } from './models/warehouse';
 import { buildWholesaler } from './models/wholesaler';
 import type { MaterialPalette } from './textures';
@@ -34,6 +35,7 @@ export interface WorldBuild {
   setBoatVisualStop: (stop: BoatStop) => void;
   syncBoatStock: (boatQuantities: Record<string, number>) => void;
   setNightGlow: (glow: number, elapsed: number) => void;
+  setWindTime: (elapsed: number) => void;
   setMarketShuttersOpen: (open: boolean, dt: number) => void;
   updateLod: (camera: THREE.Camera, frustum: THREE.Frustum) => void;
   areShelfPropsVisible: () => boolean;
@@ -192,8 +194,9 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   village.villageStopColliders.forEach((c) => villageGrid.add(c));
   disposers.push(village.dispose);
 
-  // Instanced foliage and crates
-  const foliage = buildInstancedFoliageAndProps(mat);
+  // Instanced foliage and crates (wind uniform shared by palms, reeds and laundry)
+  const windTime: WindTimeUniform = { value: 0 };
+  const foliage = buildInstancedFoliageAndProps(mat, windTime);
   root.add(foliage.group);
   foliage.colliders.forEach((c) => {
     dockGrid.add(c);
@@ -294,7 +297,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       'dock_static',
       'terrain_far_static',
       ...village.staticZoneNames,
-      ...village.detailZoneNames,
+      ...village.detailZoneNames.filter((n) => !n.startsWith('village_detail_laundry_')),
       'house_static',
       'warehouse_static',
       'wholesaler_static',
@@ -304,6 +307,18 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     bakedAtlas
   );
   disposers.push(staticBake.dispose);
+
+  // Laundry cloth: 2 dedicated wind-shader zone meshes (same draw-call count as previous atlas batches)
+  const laundryMat = createLaundryWindMaterial(windTime);
+  const laundryZones = village.laundryZoneParts.map((lz) => {
+    const built = buildLaundryWindZone(lz.zoneName, lz.parts, worldOccluders, laundryMat);
+    root.add(built.group);
+    return built;
+  });
+  disposers.push(() => {
+    for (const lz of laundryZones) lz.dispose();
+    laundryMat.dispose();
+  });
 
   // Repeated timber dockside/village posts in one InstancedMesh (posts, stilts, pilings, lamps)
   const worldPosts = buildInstancedAtlasBoxes(
@@ -443,6 +458,9 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     setBoatVisualStop: shopBoat.setStop,
     syncBoatStock: shopBoat.syncStockVisuals,
     setNightGlow,
+    setWindTime: (elapsed: number) => {
+      windTime.value = elapsed;
+    },
     setMarketShuttersOpen: shopBoat.setMarketShuttersOpen,
     updateLod,
     areShelfPropsVisible: shopBoat.areShelfPropsVisible,
