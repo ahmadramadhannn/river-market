@@ -170,6 +170,30 @@ export interface ProjectedCustomerOrder {
   focused: boolean;
 }
 
+export type VillageVisitStatus = 'scheduled' | 'upcoming' | 'active' | 'closing' | 'completed' | 'missed';
+
+export interface VillageVisitSummary {
+  id: number | null; // null while the visit has not started yet
+  day: number;
+  windowId: 'morning_visit';
+  status: VillageVisitStatus;
+  visited: boolean;
+  startedMinute: number | null;
+  endedMinute: number | null;
+  salesCount: number;
+  revenue: number;
+  familiesServed: number;
+  kidsServed: number;
+  missedItems: number;
+  timedOut: number;
+  repDelta: number;
+}
+
+export interface ClockHint {
+  day: number;
+  minuteOfDay: number;
+}
+
 export interface GameStateSnapshot {
   day: number; // Starts at 1 (Monday)
   minuteOfDay: number; // 0..1440 (360 = 06:00)
@@ -195,6 +219,7 @@ export interface GameStateSnapshot {
   shopCloseContext: string; // Context key of a manual close ('' = auto/open by schedule)
   currentSession: SessionId | null;
   boatStop: BoatStop;
+  villageVisit: VillageVisitSummary | null;
 }
 
 export interface CustomerResolveResult {

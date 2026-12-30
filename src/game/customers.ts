@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getCurrentVillageRoute, isMorningVillagePeriod } from '../../shared/calendar';
+import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getCurrentVillageRoute, getVillageVisitPhase } from '../../shared/calendar';
 import { PRODUCTS } from '../../shared/catalog';
 import { resolveBoatOverlap } from '../../shared/collision';
 import { dampAngle, dampValue } from '../../shared/math';
@@ -11,6 +11,7 @@ import {
   type LodTier,
 } from '../../shared/lod';
 import { getCustomerArrivalIntervalSeconds, getMaxActiveCustomers } from '../../shared/rules';
+import { getVillageDemandPool } from '../../shared/villageVisit';
 import type { ActiveCustomerData, BoatStop, CustomerKind, ProductPricing, ProjectedCustomerOrder } from '../../shared/types';
 import { buildCustomerBoatLod } from './models/customerBoat';
 import type { PlanarShadowBatch, PlanarShadowHandle } from './planarShadow';
@@ -27,32 +28,6 @@ const KID_SHORTS = ['#9b2c2c', '#284068', '#3c4856'];
 const BACKPACK_COLORS = ['#d9534f', '#2b6cb0', '#d69e2e', '#38a169'];
 const SKIN_TONES = ['#d29c6e', '#c68d5e', '#b97f53', '#dca87c'];
 const BOAT_COLORS = ['#6b4226', '#5a4636', '#7d4d2a', '#4f3a2c'];
-
-const BREAKFAST_PRODUCT_IDS = new Set([
-  'pisang',
-  'jeruk',
-  'biskuit',
-  'kerupuk',
-  'mie',
-  'telur',
-  'teh_botol',
-  'air_mineral',
-  'es_kelapa',
-]);
-
-const DINNER_PRODUCT_IDS = new Set([
-  'beras',
-  'kangkung',
-  'cabai',
-  'telur',
-  'minyak',
-  'mie',
-  'pisang',
-  'jeruk',
-  'air_mineral',
-  'sabun',
-  'detergen',
-]);
 
 export interface SimCustomer {
   kind: CustomerKind;
@@ -113,6 +88,16 @@ const VILLAGE_HOME_SPOTS: Array<[number, number]> = [
   [11.4, 24.5],
 ];
 
+// 6 land queue spots on the Halte Desa Seberang landing stage (front row closest to the boat doorway)
+const LAND_QUEUE_SPOTS: Array<[number, number]> = [
+  [-1.0, 20.35],
+  [1.0, 20.35],
+  [-1.0, 21.25],
+  [1.0, 21.25],
+  [-1.0, 22.15],
+  [1.0, 22.15],
+];
+
 // Spacious interior browsing spots relative to boatZ
 const BROWSE_LOCAL: Array<[number, number]> = [
   [-4.15, 0.8],  // West produce display
@@ -164,17 +149,13 @@ export class CustomerManager {
 
   private pickOrderItems(
     kind: CustomerKind,
-    reputation: number
+    reputation: number,
+    morningVisit: boolean
   ): Array<{ productId: string; quantity: number }> {
-    const allowedSet =
-      kind === 'village_kid'
-        ? BREAKFAST_PRODUCT_IDS
-        : kind === 'village_family'
-        ? DINNER_PRODUCT_IDS
-        : null;
+    const allowed = kind === 'boat' ? null : new Set(getVillageDemandPool(kind, morningVisit));
 
     const basePool = PRODUCTS.filter((p) => {
-      if (allowedSet && !allowedSet.has(p.id)) return false;
+      if (allowed && !allowed.has(p.id)) return false;
       return !p.needsCold || Math.random() > 0.35;
     });
     const pool = basePool.length > 0 ? basePool : PRODUCTS;
@@ -207,13 +188,14 @@ export class CustomerManager {
 
   /**
    * Immediately replaces active shoppers when sailing between Home Dock and Halte Desa Seberang
-   * so arrivals immediately greet boat customers or village kids/families!
+   * so arrivals immediately greet boat customers or village families/kids at the landing stage.
    */
   public reseedForStop(
     stop: BoatStop,
     reputation: number,
     minuteOfDay: number,
-    shopOpen = true
+    shopOpen = true,
+    day = 1
   ): void {
     this.clearAll();
     this.spawnTimer = 2.0;
@@ -221,12 +203,12 @@ export class CustomerManager {
     const targetBoatZ = stop === 'village' ? BOAT_VILLAGE_Z : BOAT_DOCK_Z;
     if (stop === 'dock') {
       for (let i = 0; i < 4; i++) {
-        this.spawnCustomer(reputation, true, 'dock', targetBoatZ, minuteOfDay);
+        this.spawnCustomer(reputation, true, 'dock', targetBoatZ, minuteOfDay, day);
       }
     } else {
       for (let i = 0; i < 4; i++) {
-        // 2 villagers already browsing inside + 2 walking straight up the pier!
-        this.spawnCustomer(reputation, i < 2, 'village', targetBoatZ, minuteOfDay);
+        // 2 villagers already waiting on the landing stage + 2 walking in from their homes
+        this.spawnCustomer(reputation, i < 2, 'village', targetBoatZ, minuteOfDay, day);
       }
     }
   }
@@ -246,7 +228,8 @@ export class CustomerManager {
     startInside = false,
     stop: BoatStop = 'dock',
     boatZ = BOAT_DOCK_Z,
-    minuteOfDay = 480
+    minuteOfDay = 480,
+    day = 1
   ): void {
     const usedSlots = new Set(this.customers.filter((c) => c.state !== 'leaving').map((c) => c.slotIndex));
     let slotIndex = -1;
@@ -259,12 +242,14 @@ export class CustomerManager {
     if (slotIndex === -1) return;
 
     const seqNum = this.seq++;
-    const morning = isMorningVillagePeriod(minuteOfDay);
+    const morningVisit = getVillageVisitPhase(day, minuteOfDay) === 'active';
     const kind: CustomerKind =
       stop === 'dock'
         ? 'boat'
-        : morning && seqNum % 5 !== 0
-        ? 'village_kid'
+        : morningVisit
+        ? seqNum % 2 === 1
+          ? 'village_kid'
+          : 'village_family'
         : 'village_family';
 
     const id = `cust_${seqNum}`;
@@ -286,13 +271,13 @@ export class CustomerManager {
         : '#3a4a54';
     const boatColor = BOAT_COLORS[seqNum % BOAT_COLORS.length];
 
-    const items = this.pickOrderItems(kind, reputation);
+    const items = this.pickOrderItems(kind, reputation, morningVisit);
     const orderTag =
       kind === 'village_kid'
         ? 'School Breakfast'
         : kind === 'village_family'
-        ? morning
-          ? 'Morning Staples'
+        ? morningVisit
+          ? 'Morning Breakfast'
           : 'Family Dinner'
         : 'River Boat';
 
@@ -340,15 +325,14 @@ export class CustomerManager {
     const browseA = toWorldSpot(BROWSE_LOCAL[(slotIndex * 2) % BROWSE_LOCAL.length]);
     const browseB = toWorldSpot(BROWSE_LOCAL[(slotIndex * 2 + 3) % BROWSE_LOCAL.length]);
     const queueSpot = toWorldSpot(QUEUE_LOCAL[slotIndex]);
+    const [landQueueX, landQueueZ] = LAND_QUEUE_SPOTS[slotIndex];
 
     let sc: SimCustomer;
 
-    if (startInside) {
-      if (kind === 'boat') {
-        boatGroup.position.set(berthX, -0.35, berthZ);
-        boatGroup.rotation.y = Math.PI;
-        this.scene.add(boatGroup);
-      }
+    if (startInside && kind === 'boat') {
+      boatGroup.position.set(berthX, -0.35, berthZ);
+      boatGroup.rotation.y = Math.PI;
+      this.scene.add(boatGroup);
       paddleMesh.visible = false;
       this.scene.add(rig.root);
       const startSpot = slotIndex < 2 ? queueSpot : browseA;
@@ -384,7 +368,46 @@ export class CustomerManager {
         reactionTimer: 1.5,
         slotIndex,
         bobPhase: Math.random() * Math.PI * 2,
-        radius: kind === 'village_kid' ? 0.32 : 1.05,
+        radius: 1.05,
+        boatZAnchor: boatZ,
+      };
+    } else if (startInside) {
+      // Boatless villager already waiting in the land queue on the landing stage
+      paddleMesh.visible = false;
+      this.scene.add(rig.root);
+      rig.root.position.set(landQueueX, 0.15, landQueueZ);
+
+      sc = {
+        kind,
+        data,
+        boatGroup,
+        boatMesh,
+        disposeBoat: boatBuilt.dispose,
+        rig,
+        paddleMesh,
+        parcelMesh: null,
+        shadow,
+        lodTier: 0,
+        animAccum: 0,
+        boatX: 0,
+        boatZ: 0,
+        boatYaw: Math.PI,
+        homeX,
+        homeZ,
+        x: landQueueX,
+        y: 0.15,
+        z: landQueueZ,
+        yaw: Math.PI,
+        walkSpeed: 0,
+        inBoat: false,
+        waypoints: [],
+        browsePause: 0,
+        state: 'waiting',
+        reaction: 'wave',
+        reactionTimer: 1.5,
+        slotIndex,
+        bobPhase: Math.random() * Math.PI * 2,
+        radius: kind === 'village_kid' ? 0.3 : 0.38,
         boatZAnchor: boatZ,
       };
     } else if (kind === 'boat') {
@@ -437,7 +460,7 @@ export class CustomerManager {
         boatZAnchor: boatZ,
       };
     } else {
-      // Boatless villager walking on foot from opposite-bank stilt houses across Halte Desa pier!
+      // Boatless villager walking on foot from opposite-bank stilt houses to the landing stage queue
       paddleMesh.visible = false;
       this.scene.add(rig.root);
       rig.root.position.set(homeX, 0.14, homeZ);
@@ -467,12 +490,8 @@ export class CustomerManager {
         inBoat: false,
         waypoints: [
           [homeX * 0.42, 22.8],
-          [0, 20.6],
-          [0, boatZ + 3.1], // cross gangplank onto boat deck
-          [0, boatZ + 1.6], // enter minimarket through south glass doors
-          browseA,
-          browseB,
-          queueSpot,
+          [landQueueX * 0.55, 22.15],
+          [landQueueX, landQueueZ],
         ],
         browsePause: 0,
         state: 'walking_in',
@@ -480,7 +499,7 @@ export class CustomerManager {
         reactionTimer: 0,
         slotIndex,
         bobPhase: Math.random() * Math.PI * 2,
-        radius: kind === 'village_kid' ? 0.32 : 0.38,
+        radius: kind === 'village_kid' ? 0.3 : 0.38,
         boatZAnchor: boatZ,
       };
     }
@@ -498,10 +517,9 @@ export class CustomerManager {
         [c.boatX, bz + 3.55],
       ];
     }
+    const [landQueueX] = LAND_QUEUE_SPOTS[c.slotIndex];
     return [
-      [0, bz + 1.6],
-      [0, bz + 3.1],
-      [0, 20.6],
+      [landQueueX * 0.55, 22.15],
       [c.homeX * 0.42, 22.8],
       [c.homeX, c.homeZ],
     ];
@@ -601,8 +619,8 @@ export class CustomerManager {
     camZ = BOAT_DOCK_Z
   ): void {
     // At Home Dock, paddle-boat shoppers arrive during selling sessions.
-    // At Village Stopping Point, village kids & families walk up whenever it isn't Sunday
-    // (surging to 5-6 during Morning Kids Breakfast 06:00-09:30 & Afternoon Family Dinner 15:00-19:00).
+    // At Halte Desa Seberang, boatless families & kids walk to the landing stage and queue on land
+    // during the morning visit (06:30-08:00) and the afternoon family dinner run (15:00-19:00).
     const villageRoute = getCurrentVillageRoute(day, minuteOfDay);
     const canSpawn = shopOpen;
 
@@ -613,7 +631,7 @@ export class CustomerManager {
       if (activeCount < maxActive) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0) {
-          this.spawnCustomer(reputation, false, boatStop, boatZ, minuteOfDay);
+          this.spawnCustomer(reputation, false, boatStop, boatZ, minuteOfDay, day);
           this.spawnTimer = getCustomerArrivalIntervalSeconds(reputation);
         }
       }
@@ -656,7 +674,8 @@ export class CustomerManager {
           c.browsePause = 0;
         } else if (c.state === 'walking_in') {
           const bz = c.boatZAnchor;
-          const pastDoorway = Math.abs(c.x) < 5.8 && c.z > bz - 2.8 && c.z < bz + 2.55;
+          const pastDoorway =
+            c.kind === 'boat' && Math.abs(c.x) < 5.8 && c.z > bz - 2.8 && c.z < bz + 2.55;
           if (!pastDoorway) {
             c.browsePause = 0;
             c.reactionTimer = 0;
@@ -671,8 +690,7 @@ export class CustomerManager {
               ];
             } else {
               c.waypoints = [
-                [0, Math.max(c.z, bz + 3.2)],
-                [0, 20.6],
+                [c.x * 0.55, Math.max(c.z, 22.15)],
                 [c.homeX * 0.42, 22.8],
                 [c.homeX, c.homeZ],
               ];
@@ -728,7 +746,7 @@ export class CustomerManager {
           } else {
             c.waypoints.shift();
             if (c.waypoints.length > 0) {
-              const isInside = tz < c.boatZAnchor + 2.2;
+              const isInside = c.kind === 'boat' && tz < c.boatZAnchor + 2.2;
               if (isInside && c.waypoints.length <= 2) {
                 c.state = 'browsing';
                 c.browsePause = 1.9 + Math.random() * 1.4;

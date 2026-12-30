@@ -21,8 +21,10 @@ import {
   getCurrentVillageRoute,
   getDayName,
   getMarketScheduleOpen,
-  isMorningVillagePeriod,
+  getVillageVisitPhase,
   isSunday,
+  VILLAGE_VISIT_END_MINUTE,
+  VILLAGE_VISIT_START_MINUTE,
 } from '../../shared/calendar';
 import { PRODUCT_MAP } from '../../shared/catalog';
 import type { InteractionZone } from '../../shared/collision';
@@ -87,8 +89,19 @@ export function HudOverlay({
   const scheduleOpen = getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
   const manualClosed = scheduleOpen && !state.shopOpen;
   const villageRoute = getCurrentVillageRoute(state.day, state.minuteOfDay);
-  const morningPeriod = isMorningVillagePeriod(state.minuteOfDay);
+  const visitPhase = getVillageVisitPhase(state.day, state.minuteOfDay);
+  const visitActive = visitPhase === 'active';
+  const visitClosing = visitPhase === 'closing';
   const sunday = isSunday(state.day);
+  const atVillage = state.boatStop === 'village';
+  const atVillageClosing = atVillage && visitClosing;
+  const showVisitReminder = !atVillage && (visitPhase === 'upcoming' || visitActive);
+  const visitReminderMinutes =
+    visitPhase === 'upcoming'
+      ? Math.max(0, VILLAGE_VISIT_START_MINUTE - state.minuteOfDay)
+      : Math.max(0, VILLAGE_VISIT_END_MINUTE - state.minuteOfDay);
+  const seaRouteHighlight =
+    state.boatStop === 'dock' && (villageRoute !== null || visitActive || visitPhase === 'upcoming');
   const cargoUsed = computeUsedSlots(state.batches, 'boat', false);
   const coolerUsed = computeUsedSlots(state.batches, 'boat', true);
   const lowCount = state.lowStockProductIds.length;
@@ -232,19 +245,23 @@ export function HudOverlay({
                 className={
                   state.shopOpen
                     ? 'text-river-700 font-semibold'
-                    : manualClosed
+                    : manualClosed || atVillageClosing
                     ? 'text-spice-600 font-semibold'
                     : 'text-market-600 font-medium'
                 }
               >
                 {state.shopOpen
-                  ? session
-                    ? `Open · ${session.label} Session`
-                    : state.boatStop === 'village'
+                  ? atVillage && villageRoute
+                    ? `Open · ${villageRoute.label}`
+                    : atVillage
                     ? 'Open · Village Trading'
+                    : session
+                    ? `Open · ${session.label} Session`
                     : 'Open'
                   : manualClosed
                   ? 'Closed (Manual)'
+                  : atVillageClosing
+                  ? 'Visit Closing · Finish Sales'
                   : sunday
                   ? 'Closed (Sunday)'
                   : 'Between Sessions'}
@@ -278,8 +295,16 @@ export function HudOverlay({
                 className="font-semibold text-river-700"
                 data-testid="hud-mooring"
               >
-                {state.boatStop === 'village'
-                  ? `Village Stop (${morningPeriod ? 'Kids Breakfast' : 'Family Dinner'})`
+                {atVillage
+                  ? villageRoute
+                    ? `Village Stop (${villageRoute.id === 'morning_visit' ? 'Morning Visit' : 'Family Dinner'})`
+                    : atVillageClosing
+                    ? 'Village Stop (Closing)'
+                    : 'Village Stop (Closed)'
+                  : visitActive
+                  ? 'Home Dock (Visit Open · Sail Now!)'
+                  : visitPhase === 'upcoming'
+                  ? 'Home Dock (Visit 06:30)'
                   : villageRoute
                   ? `Home Dock (${villageRoute.demandSummary} Ready)`
                   : 'Home Dock'}
@@ -300,6 +325,8 @@ export function HudOverlay({
                     ? state.shopOpen
                       ? 'Close market now — shoppers inside can still finish & check out (shortcut: O)'
                       : 'Reopen market now (shortcut: O)'
+                    : atVillage
+                    ? 'Village visits run Mon–Sat: Morning Visit 06:30–08:00, Family Dinner Run 15:00–19:00'
                     : 'Market auto-opens Mon–Sat during selling sessions: 06:00–09:00, 11:00–14:00, 16:00–19:00'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
@@ -318,9 +345,15 @@ export function HudOverlay({
               </button>
               <span className="text-[11px] text-teak-700 leading-tight">
                 {state.shopOpen
-                  ? 'Accepting shoppers'
+                  ? atVillage && villageRoute
+                    ? `Village trading until ${formatClock(villageRoute.endMinute)}`
+                    : 'Accepting shoppers'
                   : manualClosed
                   ? 'No new arrivals · next session auto-opens'
+                  : atVillageClosing
+                  ? 'Visit closed at 08:00 · finish current sales'
+                  : atVillage
+                  ? 'Visits: Morning 06:30–08:00 · Dinner 15:00–19:00'
                   : 'Sessions 06–09 · 11–14 · 16–19'}
               </span>
             </div>
@@ -453,14 +486,12 @@ export function HudOverlay({
             }
             className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 disabled:opacity-55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{
-              background:
-                state.boatStop === 'dock' && villageRoute
-                  ? 'rgba(230, 245, 244, 0.94)'
-                  : 'rgba(250, 247, 242, 0.9)',
-              border:
-                state.boatStop === 'dock' && villageRoute
-                  ? '1px solid rgba(27, 92, 88, 0.45)'
-                  : '1px solid rgba(89, 67, 49, 0.16)',
+              background: seaRouteHighlight
+                ? 'rgba(230, 245, 244, 0.94)'
+                : 'rgba(250, 247, 242, 0.9)',
+              border: seaRouteHighlight
+                ? '1px solid rgba(27, 92, 88, 0.45)'
+                : '1px solid rgba(89, 67, 49, 0.16)',
             }}
           >
             <Anchor className="w-4 h-4 text-river-700" />
@@ -563,12 +594,47 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* Transient non-blocking feedback notice */}
-      {notice && (
-        <div className="self-center mt-2 rounded-lg px-4 py-2 text-xs font-semibold text-paper-50 bg-teak-900">
-          {notice}
-        </div>
-      )}
+      {/* Center alerts: morning visit reminder + transient non-blocking feedback notice */}
+      <div className="flex flex-col items-center gap-2">
+        {showVisitReminder && (
+          <div
+            data-testid="hud-visit-reminder"
+            data-phase={visitPhase}
+            className="pointer-events-auto flex items-center gap-3 rounded-xl px-4 py-2 text-xs font-semibold text-teak-950"
+            style={{
+              background: visitActive ? 'rgba(230, 245, 244, 0.96)' : 'rgba(250, 247, 242, 0.94)',
+              border: visitActive
+                ? '1px solid rgba(27, 92, 88, 0.45)'
+                : '1px solid rgba(89, 67, 49, 0.18)',
+              boxShadow: '0 8px 22px rgba(27, 20, 14, 0.16)',
+            }}
+          >
+            <span>
+              {visitPhase === 'upcoming'
+                ? `Morning village visit opens at 06:30 (in ${visitReminderMinutes} min) — load breakfast stock and sail!`
+                : `Morning village visit open until 08:00 (${visitReminderMinutes} min left) — sail now!`}
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={sailing}
+              data-testid="hud-visit-reminder-sail"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSailStop('village');
+              }}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold text-paper-50 bg-river-700 hover:bg-river-600 disabled:opacity-55 transition-colors cursor-pointer"
+            >
+              {sailing ? 'Sailing...' : 'Sail to Village'}
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="rounded-lg px-4 py-2 text-xs font-semibold text-paper-50 bg-teak-900">
+            {notice}
+          </div>
+        )}
+      </div>
 
       {/* Bottom: Context [E] interaction prompt + touch movement buttons */}
       <div className="flex items-end justify-between gap-4">

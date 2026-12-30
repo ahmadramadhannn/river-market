@@ -10,10 +10,14 @@ import {
 } from '@tanstack/react-router';
 import {
   advanceClock,
+  getCurrentVillageRoute,
   getMarketContextKey,
   getMarketScheduleOpen,
+  getVillageVisitPhase,
   isMarketOpenEffective,
-  isMorningVillagePeriod,
+  VILLAGE_VISIT_CLOSING_END_MINUTE,
+  VILLAGE_VISIT_END_MINUTE,
+  VILLAGE_VISIT_START_MINUTE,
 } from '../shared/calendar';
 import type { InteractionZone } from '../shared/collision';
 import type {
@@ -26,6 +30,7 @@ import type {
   ProjectedCustomerOrder,
   SupplierId,
   UpgradeTrack,
+  VillageVisitSummary,
 } from '../shared/types';
 import { getWeatherState, type WeatherState } from '../shared/weather';
 import { savePoseKeepalive, useGameMutations, useGameState } from './api/client';
@@ -35,11 +40,32 @@ import { PauseMenu } from './components/PauseMenu';
 import { PosPanel } from './components/PosPanel';
 import { SupplierPanel } from './components/SupplierPanel';
 import { TitleOverlay } from './components/TitleOverlay';
+import { VisitSummaryModal } from './components/VisitSummaryModal';
 import { WarehousePanel } from './components/WarehousePanel';
 import { isAudioMuted, setAudioMuted, unlockAudio } from './game/audio';
 import { RiverMarketEngine, type EngineCallbacks, type EngineStats } from './game/RiverMarketEngine';
 
-type PanelId = null | 'pos' | 'warehouse' | 'travel' | 'house' | 'pause';
+type PanelId = null | 'pos' | 'warehouse' | 'travel' | 'house' | 'pause' | 'visit';
+
+const SEEN_VISITS_KEY = 'rivermarket.seenVillageVisits';
+
+function readSeenVisitIds(): number[] {
+  try {
+    const raw = window.localStorage.getItem(SEEN_VISITS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSeenVisitIds(ids: number[]): void {
+  try {
+    window.localStorage.setItem(SEEN_VISITS_KEY, JSON.stringify(ids.slice(-20)));
+  } catch {
+    // localStorage unavailable — summary simply re-shows next reload
+  }
+}
 
 function RiverMarketShell() {
   const { data: serverState, isLoading, isError, refetch } = useGameState();
@@ -72,6 +98,7 @@ function RiverMarketShell() {
   });
   const [stats, setStats] = useState<EngineStats>({ fps: 60, drawCalls: 0, triangles: 0 });
   const [notice, setNotice] = useState<string | null>(null);
+  const [visitReport, setVisitReport] = useState<VillageVisitSummary | null>(null);
   const [displayClock, setDisplayClock] = useState<{ day: number; minuteOfDay: number }>({
     day: 1,
     minuteOfDay: 360,
@@ -127,6 +154,19 @@ function RiverMarketShell() {
     });
   }, [serverState]);
 
+  // Show the village visit summary once per completed/missed visit
+  useEffect(() => {
+    if (!serverState || mode !== 'playing' || panel !== null) return;
+    const visit = serverState.villageVisit;
+    if (!visit || visit.id === null) return;
+    if (visit.status !== 'completed' && visit.status !== 'missed') return;
+    const seen = readSeenVisitIds();
+    if (seen.includes(visit.id)) return;
+    writeSeenVisitIds([...seen, visit.id]);
+    setVisitReport(visit);
+    setPanel('visit');
+  }, [serverState, mode, panel]);
+
   const callbacksRef = useRef<EngineCallbacks>({
     onInteractionChange: () => {},
     onAction: () => {},
@@ -154,8 +194,16 @@ function RiverMarketShell() {
     },
     onCustomersChange: (list) => setCustomers(list),
     onOrderPreviewsChange: (list) => setOrderPreviews(list),
-    onCustomerTimeout: () => {
-      mutations.resolveCustomer.mutate({ served: false, missingItems: 1, timedOut: true });
+    onCustomerTimeout: (customerId) => {
+      const cust = customers.find((c) => c.id === customerId);
+      const cur = latestClockRef.current;
+      mutations.resolveCustomer.mutate({
+        served: false,
+        missingItems: 1,
+        timedOut: true,
+        customerKind: cust?.customerKind,
+        clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+      });
       showNotice(
         serverState?.boatStop === 'village'
           ? 'A village shopper left after waiting too long (-4 rep).'
@@ -164,6 +212,8 @@ function RiverMarketShell() {
     },
     onClockTick: (deltaMinutes) => {
       const cur = latestClockRef.current;
+      const prevDay = cur.day;
+      const prevMin = cur.minuteOfDay;
       const next = advanceClock(cur.day, cur.minuteOfDay, deltaMinutes);
       cur.day = next.day;
       cur.minuteOfDay = next.minuteOfDay;
@@ -176,21 +226,38 @@ function RiverMarketShell() {
           minuteOfDay: next.minuteOfDay,
           reputation: serverState.reputation,
           graphicsQuality: serverState.graphicsQuality,
-      renderScale: serverState.renderScale,
+          renderScale: serverState.renderScale,
           boatStop: serverState.boatStop,
           engineTier: serverState.engineTier,
           batches: serverState.batches,
           pricing: serverState.pricing,
         });
       }
+      // Flush the server clock at village visit boundaries so 06:30/08:00/08:30 transitions persist
+      const prevTotal = prevDay * 1440 + prevMin;
+      const nextTotal = next.day * 1440 + next.minuteOfDay;
+      let crossesVisitBoundary = false;
+      for (let d = prevDay; d <= next.day; d++) {
+        for (const m of [
+          VILLAGE_VISIT_START_MINUTE,
+          VILLAGE_VISIT_END_MINUTE,
+          VILLAGE_VISIT_CLOSING_END_MINUTE,
+        ]) {
+          const t = d * 1440 + m;
+          if (prevTotal < t && t <= nextTotal) crossesVisitBoundary = true;
+        }
+      }
       // Flush clock auto-save every 10 game minutes (or immediately if day rolled over)
-      if (cur.pendingAdvance >= 10 || next.daysCrossed > 0) {
+      if (cur.pendingAdvance >= 10 || next.daysCrossed > 0 || crossesVisitBoundary) {
         const adv = cur.pendingAdvance;
         cur.pendingAdvance = 0;
-        savePoseKeepalive({
+        const savePromise = savePoseKeepalive({
           pose: engineRef.current?.getPose(),
           advanceMinutes: adv,
         });
+        if (crossesVisitBoundary) {
+          void savePromise.then(() => refetch());
+        }
       }
     },
     onPoseSave: (pose: PlayerPose) => {
@@ -282,22 +349,39 @@ function RiverMarketShell() {
     const fresh = await mutations.newGame.mutateAsync();
     engineRef.current?.setBoatStopImmediate(fresh.boatStop);
     engineRef.current?.setPose(fresh.pose);
+    try {
+      window.localStorage.removeItem(SEEN_VISITS_KEY);
+    } catch {
+      // ignore
+    }
+    setVisitReport(null);
     setPanel(null);
     showNotice('Started a fresh River Market save.');
   };
 
   const handleSailStop = async (stop: BoatStop) => {
     engineRef.current?.sailToStop(stop);
-    const res = await mutations.sail.mutateAsync(stop);
+    const cur = latestClockRef.current;
+    const res = await mutations.sail.mutateAsync({
+      stop,
+      clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+    });
     if (stop === 'village') {
-      const morning = isMorningVillagePeriod(res.snapshot.minuteOfDay);
-      showNotice(
-        morning
-          ? 'Moored at Halte Desa Seberang — school kids are coming aboard for breakfast (+10m).'
-          : 'Moored at Halte Desa Seberang — families are walking down for dinner (+10m).'
-      );
+      const { day, minuteOfDay } = res.snapshot;
+      const phase = getVillageVisitPhase(day, minuteOfDay);
+      const route = getCurrentVillageRoute(day, minuteOfDay);
+      const extra = res.tripMinutes > 0 ? ` (+${res.tripMinutes}m)` : '';
+      if (route?.id === 'morning_visit') {
+        showNotice(`Moored at Halte Desa Seberang — families & kids are walking to the landing stage (visit closes 08:00${extra}).`);
+      } else if (route?.id === 'afternoon_families') {
+        showNotice(`Moored at Halte Desa Seberang — families are walking down for dinner${extra}.`);
+      } else if (phase === 'upcoming' || phase === 'scheduled') {
+        showNotice(`Moored early at Halte Desa Seberang — the morning village visit opens at 06:30${extra}.`);
+      } else {
+        showNotice('Village Stop is closed — morning visit 06:30–08:00, afternoon family run 15:00–19:00 (Mon–Sat).');
+      }
     } else {
-      showNotice('Moored back at Home Dock (+10m).');
+      showNotice(`Moored back at Home Dock${res.tripMinutes > 0 ? ` (+${res.tripMinutes}m)` : ''}.`);
     }
   };
 
@@ -319,7 +403,11 @@ function RiverMarketShell() {
     const scheduleOpen = getMarketScheduleOpen(boatStop, day, minuteOfDay);
 
     if (!effOpen && !scheduleOpen) {
-      showNotice('Outside selling sessions — market auto-opens Mon–Sat at 06:00, 11:00 and 16:00.');
+      showNotice(
+        boatStop === 'village'
+          ? 'Village Stop is closed right now — morning visit 06:30–08:00, afternoon family run 15:00–19:00 (Mon–Sat).'
+          : 'Outside selling sessions — market auto-opens Mon–Sat at 06:00, 11:00 and 16:00.'
+      );
       return;
     }
 
@@ -366,7 +454,11 @@ function RiverMarketShell() {
     paymentMethod: PaymentMethod;
     cashTendered?: number;
   }) => {
-    const res = await mutations.completeSale.mutateAsync(payload);
+    const cur = latestClockRef.current;
+    const res = await mutations.completeSale.mutateAsync({
+      ...payload,
+      clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+    });
     return res.sale;
   };
 
@@ -408,7 +500,15 @@ function RiverMarketShell() {
           (item) => (serverState?.pricing[item.productId]?.promoDiscountPct ?? 0) > 0
         )
     );
-    mutations.resolveCustomer.mutate({ served: true, missingItems, timedOut: false, promoBonus });
+    const cur = latestClockRef.current;
+    mutations.resolveCustomer.mutate({
+      served: true,
+      missingItems,
+      timedOut: false,
+      promoBonus,
+      customerKind: servedCust?.customerKind,
+      clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+    });
   };
 
   const mergedState = serverState
@@ -547,6 +647,10 @@ function RiverMarketShell() {
           onRest={handleRest}
           onNewGame={handleNewGame}
         />
+      )}
+
+      {mergedState && panel === 'visit' && visitReport && (
+        <VisitSummaryModal visit={visitReport} onClose={() => setPanel(null)} />
       )}
 
       {mergedState && panel === 'pause' && (

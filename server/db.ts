@@ -15,8 +15,13 @@ import {
 import {
   advanceClock,
   getCurrentSession,
+  getCurrentVillageRoute,
   getNextRestTarget,
   isMarketOpenEffective,
+  isSunday,
+  VILLAGE_VISIT_CLOSING_END_MINUTE,
+  VILLAGE_VISIT_END_MINUTE,
+  VILLAGE_VISIT_START_MINUTE,
 } from '../shared/calendar';
 import {
   allocateFEFO,
@@ -36,8 +41,14 @@ import {
 } from '../shared/rules';
 import { getNextUpgradeLevel, getUpgradeLevel, UPGRADE_TRACKS } from '../shared/upgrades';
 import { clampRenderScalePercent, normalizeRenderScale } from '../shared/renderScale';
+import {
+  calculateVillageVisitReputationDelta,
+  VILLAGE_VISIT_MISSED_REP_PENALTY,
+} from '../shared/villageVisit';
 import type {
   BoatStop,
+  ClockHint,
+  CustomerKind,
   DailyReport,
   GameStateSnapshot,
   GraphicsQuality,
@@ -52,6 +63,7 @@ import type {
   StockBatch,
   SupplierId,
   UpgradeTrack,
+  VillageVisitSummary,
 } from '../shared/types';
 
 const DB_DIR = path.resolve(process.cwd(), 'data');
@@ -150,7 +162,26 @@ export class RiverMarketDB {
         cogs INTEGER NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('completed', 'voided')),
         voided_day INTEGER,
-        voided_minute INTEGER
+        voided_minute INTEGER,
+        village_visit_id INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS village_visits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        day INTEGER NOT NULL,
+        window_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        visited INTEGER NOT NULL DEFAULT 0,
+        started_minute INTEGER,
+        ended_minute INTEGER,
+        sales_count INTEGER NOT NULL DEFAULT 0,
+        revenue INTEGER NOT NULL DEFAULT 0,
+        families_served INTEGER NOT NULL DEFAULT 0,
+        kids_served INTEGER NOT NULL DEFAULT 0,
+        missed_items INTEGER NOT NULL DEFAULT 0,
+        timed_out_count INTEGER NOT NULL DEFAULT 0,
+        rep_delta INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(day, window_id)
       );
 
       CREATE TABLE IF NOT EXISTS sale_items (
@@ -186,6 +217,10 @@ export class RiverMarketDB {
     if (!colNames.has('shop_close_context')) {
       this.db.exec("ALTER TABLE game_state ADD COLUMN shop_close_context TEXT NOT NULL DEFAULT '';");
     }
+    const saleCols = this.db.prepare('PRAGMA table_info(sales);').all() as Array<Record<string, unknown>>;
+    if (!new Set(saleCols.map((c) => String(c.name))).has('village_visit_id')) {
+      this.db.exec('ALTER TABLE sales ADD COLUMN village_visit_id INTEGER;');
+    }
   }
 
   private withTransaction<T>(fn: () => T): T {
@@ -211,6 +246,7 @@ export class RiverMarketDB {
     return this.withTransaction(() => {
       this.db.exec('DELETE FROM sale_items;');
       this.db.exec('DELETE FROM sales;');
+      this.db.exec('DELETE FROM village_visits;');
       this.db.exec('DELETE FROM ledger;');
       this.db.exec('DELETE FROM batches;');
       this.db.exec('DELETE FROM product_pricing;');
@@ -422,6 +458,187 @@ export class RiverMarketDB {
     return totalUnits;
   }
 
+  private getVisitRow(day: number): Record<string, unknown> | undefined {
+    return this.db
+      .prepare("SELECT * FROM village_visits WHERE day = ? AND window_id = 'morning_visit'")
+      .get(day) as Record<string, unknown> | undefined;
+  }
+
+  private mapVisitRow(r: Record<string, unknown>): VillageVisitSummary {
+    return {
+      id: Number(r.id),
+      day: Number(r.day),
+      windowId: 'morning_visit',
+      status: String(r.status) as VillageVisitSummary['status'],
+      visited: Number(r.visited) === 1,
+      startedMinute: r.started_minute === null ? null : Number(r.started_minute),
+      endedMinute: r.ended_minute === null ? null : Number(r.ended_minute),
+      salesCount: Number(r.sales_count),
+      revenue: Number(r.revenue),
+      familiesServed: Number(r.families_served),
+      kidsServed: Number(r.kids_served),
+      missedItems: Number(r.missed_items),
+      timedOut: Number(r.timed_out_count),
+      repDelta: Number(r.rep_delta),
+    };
+  }
+
+  private getVillageVisitForDay(day: number): VillageVisitSummary | null {
+    const row = this.getVisitRow(day);
+    return row ? this.mapVisitRow(row) : null;
+  }
+
+  private insertVillageVisit(
+    day: number,
+    status: 'active' | 'missed',
+    startedMinute: number | null,
+    endedMinute: number | null,
+    visited: boolean,
+    repDelta: number
+  ): number {
+    const res = this.db
+      .prepare(
+        `INSERT INTO village_visits (day, window_id, status, visited, started_minute, ended_minute, rep_delta)
+         VALUES (?, 'morning_visit', ?, ?, ?, ?, ?)`
+      )
+      .run(day, status, visited ? 1 : 0, startedMinute, endedMinute, repDelta);
+    return Number(res.lastInsertRowid);
+  }
+
+  private applyReputationDeltaSql(delta: number): void {
+    if (delta === 0) return;
+    const row = this.getStateRow();
+    const next = clampReputation(Number(row.reputation) + delta);
+    this.db.prepare('UPDATE game_state SET reputation = ? WHERE id = 1').run(next);
+  }
+
+  private createMissedVisit(day: number): void {
+    if (this.getVisitRow(day)) return;
+    this.insertVillageVisit(
+      day,
+      'missed',
+      null,
+      VILLAGE_VISIT_END_MINUTE,
+      false,
+      VILLAGE_VISIT_MISSED_REP_PENALTY
+    );
+    this.applyReputationDeltaSql(VILLAGE_VISIT_MISSED_REP_PENALTY);
+  }
+
+  /**
+   * Advances morning-visit state across a clock interval [prevTotal, newTotal].
+   * Only boundary crossings act, so old saves past the window are never penalized retroactively.
+   */
+  private processVillageVisitsForInterval(
+    prevDay: number,
+    prevMin: number,
+    newDay: number,
+    newMin: number,
+    boatStop: BoatStop
+  ): void {
+    const prevTotal = prevDay * 1440 + prevMin;
+    const newTotal = newDay * 1440 + newMin;
+    if (newTotal <= prevTotal) return;
+    const setStatus = this.db.prepare('UPDATE village_visits SET status = ?, ended_minute = ? WHERE id = ?');
+
+    for (let d = prevDay; d <= newDay; d++) {
+      if (isSunday(d)) continue;
+      const windowStart = d * 1440 + VILLAGE_VISIT_START_MINUTE;
+      const windowEnd = d * 1440 + VILLAGE_VISIT_END_MINUTE;
+      const graceEnd = d * 1440 + VILLAGE_VISIT_CLOSING_END_MINUTE;
+      if (newTotal < windowStart) continue;
+
+      const row = this.getVisitRow(d);
+      if (row) {
+        const status = String(row.status);
+        if (status !== 'active' && status !== 'closing') continue;
+        const id = Number(row.id);
+        const closedAtEnd = status === 'closing' || newTotal >= windowEnd;
+        if (boatStop !== 'village') {
+          const endedMinute = closedAtEnd
+            ? VILLAGE_VISIT_END_MINUTE
+            : Math.max(VILLAGE_VISIT_START_MINUTE, Math.min(VILLAGE_VISIT_END_MINUTE, newMin));
+          setStatus.run('completed', endedMinute, id);
+        } else if (newTotal >= graceEnd) {
+          setStatus.run('completed', VILLAGE_VISIT_END_MINUTE, id);
+        } else if (closedAtEnd) {
+          setStatus.run('closing', null, id);
+        }
+        continue;
+      }
+
+      if (boatStop === 'village' && prevTotal < windowEnd) {
+        const startedMinute =
+          prevTotal < windowStart
+            ? VILLAGE_VISIT_START_MINUTE
+            : Math.max(VILLAGE_VISIT_START_MINUTE, Math.min(VILLAGE_VISIT_END_MINUTE - 1, prevMin));
+        const id = this.insertVillageVisit(d, 'active', startedMinute, null, true, 0);
+        if (newTotal >= graceEnd) {
+          setStatus.run('completed', VILLAGE_VISIT_END_MINUTE, id);
+        } else if (newTotal >= windowEnd) {
+          setStatus.run('closing', null, id);
+        }
+        continue;
+      }
+
+      if (prevTotal < windowEnd && newTotal >= windowEnd) {
+        this.createMissedVisit(d);
+      }
+    }
+  }
+
+  private finalizeVillageVisitForDeparture(day: number, minuteOfDay: number): void {
+    const row = this.getVisitRow(day);
+    if (!row) return;
+    const status = String(row.status);
+    if (status !== 'active' && status !== 'closing') return;
+    const endedMinute =
+      status === 'closing'
+        ? VILLAGE_VISIT_END_MINUTE
+        : Math.max(VILLAGE_VISIT_START_MINUTE, Math.min(VILLAGE_VISIT_END_MINUTE, Math.floor(minuteOfDay)));
+    this.db
+      .prepare('UPDATE village_visits SET status = ?, ended_minute = ? WHERE id = ?')
+      .run('completed', endedMinute, Number(row.id));
+  }
+
+  private ensureActiveVillageVisitOnArrival(day: number, minuteOfDay: number): void {
+    if (isSunday(day)) return;
+    if (minuteOfDay < VILLAGE_VISIT_START_MINUTE || minuteOfDay >= VILLAGE_VISIT_END_MINUTE) return;
+    if (this.getVisitRow(day)) return;
+    this.insertVillageVisit(day, 'active', minuteOfDay, null, true, 0);
+  }
+
+  /** Catches the server clock up to the client's local clock (forward-only, max +180m). */
+  private applyClockHint(hint?: ClockHint): { prevDay: number; prevMin: number; day: number; minuteOfDay: number } {
+    const row = this.getStateRow();
+    const prevDay = Number(row.day);
+    const prevMin = Number(row.minute_of_day);
+    let day = prevDay;
+    let minuteOfDay = prevMin;
+    if (
+      hint &&
+      typeof hint.day === 'number' &&
+      typeof hint.minuteOfDay === 'number' &&
+      Number.isInteger(hint.day) &&
+      Number.isInteger(hint.minuteOfDay)
+    ) {
+      const clampedMin = Math.max(0, Math.min(1439, hint.minuteOfDay));
+      const delta = hint.day * 1440 + clampedMin - (prevDay * 1440 + prevMin);
+      if (delta > 0) {
+        const next = advanceClock(prevDay, prevMin, Math.min(180, delta));
+        day = next.day;
+        minuteOfDay = next.minuteOfDay;
+        this.db.prepare('UPDATE game_state SET day = ?, minute_of_day = ? WHERE id = 1').run(day, minuteOfDay);
+        if (next.daysCrossed > 0) {
+          this.processSpoilage(day, minuteOfDay);
+        }
+        const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
+        this.processVillageVisitsForInterval(prevDay, prevMin, day, minuteOfDay, boatStop);
+      }
+    }
+    return { prevDay, prevMin, day, minuteOfDay };
+  }
+
   private getPricingInternal(): Record<string, ProductPricing> {
     const map = getDefaultPricingMap();
     const rows = this.db.prepare('SELECT * FROM product_pricing').all() as Array<Record<string, unknown>>;
@@ -496,6 +713,7 @@ export class RiverMarketDB {
       shopCloseContext,
       currentSession: currentSession ? currentSession.id : null,
       boatStop,
+      villageVisit: this.getVillageVisitForDay(day),
     };
   }
 
@@ -511,8 +729,11 @@ export class RiverMarketDB {
   }): GameStateSnapshot {
     return this.withTransaction(() => {
       const row = this.getStateRow();
-      let day = Number(row.day);
-      let minuteOfDay = Number(row.minute_of_day);
+      const startDay = Number(row.day);
+      const startMin = Number(row.minute_of_day);
+      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
+      let day = startDay;
+      let minuteOfDay = startMin;
 
       if (typeof input.advanceMinutes === 'number' && input.advanceMinutes > 0) {
         const clampedAdvance = Math.min(180, Math.floor(input.advanceMinutes));
@@ -539,6 +760,10 @@ export class RiverMarketDB {
             this.processSpoilage(day, minuteOfDay);
           }
         }
+      }
+
+      if (day * 1440 + minuteOfDay > startDay * 1440 + startMin) {
+        this.processVillageVisitsForInterval(startDay, startMin, day, minuteOfDay, boatStop);
       }
 
       const p = input.pose ?? {};
@@ -678,6 +903,7 @@ export class RiverMarketDB {
       const row = this.getStateRow();
       const prevDay = Number(row.day);
       const prevMin = Number(row.minute_of_day);
+      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
       const engineLevel = getUpgradeLevel('engine', Number(row.engine_tier ?? 1));
       const tripMinutes = Math.max(
         5,
@@ -692,6 +918,7 @@ export class RiverMarketDB {
       if (next.daysCrossed > 0) {
         this.processSpoilage(next.day, next.minuteOfDay);
       }
+      this.processVillageVisitsForInterval(prevDay, prevMin, next.day, next.minuteOfDay, boatStop);
 
       return {
         snapshot: this.getSnapshotInternal(),
@@ -700,7 +927,7 @@ export class RiverMarketDB {
     });
   }
 
-  public sailBoat(stop: BoatStop, tripMinutesOverride?: number): {
+  public sailBoat(stop: BoatStop, tripMinutesOverride?: number, clockHint?: ClockHint): {
     snapshot: GameStateSnapshot;
     tripMinutes: number;
     stop: BoatStop;
@@ -709,8 +936,9 @@ export class RiverMarketDB {
       throw new GameError('Invalid boat stop destination.');
     }
     return this.withTransaction(() => {
+      this.applyClockHint(clockHint);
       const row = this.getStateRow();
-      const currentStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
+      const currentStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
       if (currentStop === stop) {
         return {
           snapshot: this.getSnapshotInternal(),
@@ -725,12 +953,22 @@ export class RiverMarketDB {
       const prevMin = Number(row.minute_of_day);
       const next = advanceClock(prevDay, prevMin, tripMinutes);
 
+      if (currentStop === 'village') {
+        // Leaving the village ends an active/closing morning visit at the departure minute
+        this.finalizeVillageVisitForDeparture(prevDay, prevMin);
+      }
+      // While under way the boat is away from the village, so the 08:00 boundary can be missed
+      this.processVillageVisitsForInterval(prevDay, prevMin, next.day, next.minuteOfDay, 'dock');
+
       this.db
         .prepare("UPDATE game_state SET boat_stop = ?, day = ?, minute_of_day = ?, area = 'boat' WHERE id = 1")
         .run(stop, next.day, next.minuteOfDay);
 
       if (next.daysCrossed > 0) {
         this.processSpoilage(next.day, next.minuteOfDay);
+      }
+      if (stop === 'village') {
+        this.ensureActiveVillageVisitOnArrival(next.day, next.minuteOfDay);
       }
 
       return {
@@ -837,11 +1075,14 @@ export class RiverMarketDB {
     items: Array<{ productId: string; quantity: number }>;
     paymentMethod: PaymentMethod;
     cashTendered?: number;
+    clock?: ClockHint;
   }): { snapshot: GameStateSnapshot; sale: SaleRecord } {
     return this.withTransaction(() => {
       if (input.paymentMethod !== 'cash' && input.paymentMethod !== 'qris') {
         throw new GameError('Invalid payment method.');
       }
+
+      this.applyClockHint(input.clock);
 
       let cart;
       const pricingMap = this.getPricingInternal();
@@ -856,6 +1097,24 @@ export class RiverMarketDB {
       const minuteOfDay = Number(row.minute_of_day);
       const cash = Number(row.cash);
       const receiptSeq = Number(row.receipt_seq);
+      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
+
+      // Server checks location + game time: village sales need an active/closing morning visit
+      // or the afternoon family run window.
+      let visitId: number | null = null;
+      if (boatStop === 'village') {
+        const visitRow = this.getVisitRow(day);
+        const visitStatus = visitRow ? String(visitRow.status) : '';
+        if (visitRow && (visitStatus === 'active' || visitStatus === 'closing')) {
+          visitId = Number(visitRow.id);
+        } else {
+          const route = getCurrentVillageRoute(day, minuteOfDay);
+          if (!route || route.id !== 'afternoon_families') {
+            throw new GameError('Village Stop is closed — morning visits run 06:30–08:00 Mon–Sat.');
+          }
+        }
+      }
+
       const receiptNo = `RM-${String(day).padStart(2, '0')}-${String(receiptSeq).padStart(4, '0')}`;
 
       const batches = this.getBatchesInternal();
@@ -895,8 +1154,8 @@ export class RiverMarketDB {
       const saleInsert = this.db
         .prepare(
           `INSERT INTO sales (
-            receipt_no, day, minute_of_day, payment_method, total, cash_tendered, change_amount, cogs, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed')`
+            receipt_no, day, minute_of_day, payment_method, total, cash_tendered, change_amount, cogs, status, village_visit_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`
         )
         .run(
           receiptNo,
@@ -906,7 +1165,8 @@ export class RiverMarketDB {
           cart.total,
           cart.tendered,
           cart.change,
-          totalCogs
+          totalCogs,
+          visitId
         );
       const saleId = Number(saleInsert.lastInsertRowid);
 
@@ -949,6 +1209,12 @@ export class RiverMarketDB {
         .prepare('UPDATE game_state SET cash = ?, receipt_seq = ? WHERE id = 1')
         .run(cash + cart.total, receiptSeq + 1);
 
+      if (visitId !== null) {
+        this.db
+          .prepare('UPDATE village_visits SET sales_count = sales_count + 1, revenue = revenue + ? WHERE id = ?')
+          .run(cart.total, visitId);
+      }
+
       const snapshot = this.getSnapshotInternal();
       const sale = snapshot.sales.find((s) => s.id === saleId)!;
       return { snapshot, sale };
@@ -976,6 +1242,18 @@ export class RiverMarketDB {
       this.db
         .prepare("UPDATE sales SET status = 'voided', voided_day = ?, voided_minute = ? WHERE id = ?")
         .run(day, minuteOfDay, saleId);
+
+      const visitId =
+        saleRow.village_visit_id === null || saleRow.village_visit_id === undefined
+          ? null
+          : Number(saleRow.village_visit_id);
+      if (visitId !== null) {
+        this.db
+          .prepare(
+            'UPDATE village_visits SET sales_count = MAX(0, sales_count - 1), revenue = MAX(0, revenue - ?) WHERE id = ?'
+          )
+          .run(saleTotal, visitId);
+      }
 
       // Reverse cash (clamp safe check — allow reversing even if cash would dip below 0 only if player spent it; reject if insufficient)
       if (cash < saleTotal) {
@@ -1074,6 +1352,7 @@ export class RiverMarketDB {
       const row = this.getStateRow();
       const day = Number(row.day);
       const minuteOfDay = Number(row.minute_of_day);
+      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
       const target = getNextRestTarget(day, minuteOfDay, mode);
 
       this.db
@@ -1084,6 +1363,7 @@ export class RiverMarketDB {
       if (target.daysCrossed > 0) {
         spoiledUnits = this.processSpoilage(target.day, target.minuteOfDay);
       }
+      this.processVillageVisitsForInterval(day, minuteOfDay, target.day, target.minuteOfDay, boatStop);
 
       return {
         snapshot: this.getSnapshotInternal(),
@@ -1184,18 +1464,46 @@ export class RiverMarketDB {
     missingItems: number;
     timedOut: boolean;
     promoBonus?: boolean;
+    customerKind?: CustomerKind;
+    clock?: ClockHint;
   }): { snapshot: GameStateSnapshot; delta: number } {
     return this.withTransaction(() => {
+      this.applyClockHint(outcome.clock);
       const row = this.getStateRow();
+      const day = Number(row.day);
+      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
       const currentRep = Number(row.reputation);
-      const delta = calculateReputationDelta({
-        served: Boolean(outcome.served),
-        missingItems: Math.max(0, Math.floor(outcome.missingItems || 0)),
-        timedOut: Boolean(outcome.timedOut),
-        promoBonus: Boolean(outcome.promoBonus),
-      });
+      const served = Boolean(outcome.served);
+      const timedOut = Boolean(outcome.timedOut);
+      const missingItems = Math.max(0, Math.floor(outcome.missingItems || 0));
+      const promoBonus = Boolean(outcome.promoBonus);
+
+      const visitRow = boatStop === 'village' ? this.getVisitRow(day) : undefined;
+      const visitStatus = visitRow ? String(visitRow.status) : '';
+      const inVisit = Boolean(visitRow && (visitStatus === 'active' || visitStatus === 'closing'));
+
+      const delta = inVisit
+        ? calculateVillageVisitReputationDelta({ served, missingItems, timedOut, promoBonus })
+        : calculateReputationDelta({ served, missingItems, timedOut, promoBonus });
       const nextRep = clampReputation(currentRep + delta);
       this.db.prepare('UPDATE game_state SET reputation = ? WHERE id = 1').run(nextRep);
+
+      if (inVisit && visitRow) {
+        const servedCount = served && !timedOut ? 1 : 0;
+        const kidsCount = servedCount > 0 && outcome.customerKind === 'village_kid' ? 1 : 0;
+        const missedCount = servedCount > 0 ? missingItems : 0;
+        const timedOutCount = timedOut ? 1 : 0;
+        this.db
+          .prepare(
+            `UPDATE village_visits
+             SET families_served = families_served + ?, kids_served = kids_served + ?,
+                 missed_items = missed_items + ?, timed_out_count = timed_out_count + ?,
+                 rep_delta = rep_delta + ?
+             WHERE id = ?`
+          )
+          .run(servedCount, kidsCount, missedCount, timedOutCount, delta, Number(visitRow.id));
+      }
+
       return {
         snapshot: this.getSnapshotInternal(),
         delta,

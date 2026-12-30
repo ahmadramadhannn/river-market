@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   BoatStop,
+  ClockHint,
+  CustomerKind,
   GameStateSnapshot,
   GraphicsQuality,
   PaymentMethod,
@@ -56,10 +58,10 @@ export function useGameMutations() {
   });
 
   const sail = useMutation({
-    mutationFn: (stop: BoatStop) =>
+    mutationFn: (payload: { stop: BoatStop; clock?: ClockHint }) =>
       apiRequest<{ snapshot: GameStateSnapshot; tripMinutes: number; stop: BoatStop }>('/sail', {
         method: 'POST',
-        body: JSON.stringify({ stop }),
+        body: JSON.stringify(payload),
       }),
     onSuccess: (res) => setSnapshot(res.snapshot),
   });
@@ -75,6 +77,7 @@ export function useGameMutations() {
       items: Array<{ productId: string; quantity: number }>;
       paymentMethod: PaymentMethod;
       cashTendered?: number;
+      clock?: ClockHint;
     }) =>
       apiRequest<{ snapshot: GameStateSnapshot; sale: SaleRecord }>('/sale', {
         method: 'POST',
@@ -111,7 +114,14 @@ export function useGameMutations() {
   });
 
   const resolveCustomer = useMutation({
-    mutationFn: (payload: { served: boolean; missingItems: number; timedOut: boolean; promoBonus?: boolean }) =>
+    mutationFn: (payload: {
+      served: boolean;
+      missingItems: number;
+      timedOut: boolean;
+      promoBonus?: boolean;
+      customerKind?: CustomerKind;
+      clock?: ClockHint;
+    }) =>
       apiRequest<{ snapshot: GameStateSnapshot; delta: number }>('/customers/resolve', {
         method: 'POST',
         body: JSON.stringify(payload),

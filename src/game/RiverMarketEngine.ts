@@ -397,7 +397,8 @@ export class RiverMarketEngine {
       this.boatStop,
       this.reputation,
       this.minuteOfDay,
-      isMarketOpenEffective(this.boatStop, this.day, this.minuteOfDay, this.shopCloseContext)
+      isMarketOpenEffective(this.boatStop, this.day, this.minuteOfDay, this.shopCloseContext),
+      this.day
     );
 
     // Build F4 collider debug overlay (hidden by default)
@@ -719,7 +720,8 @@ export class RiverMarketEngine {
       stop,
       this.reputation,
       this.minuteOfDay,
-      isMarketOpenEffective(stop, this.day, this.minuteOfDay, this.shopCloseContext)
+      isMarketOpenEffective(stop, this.day, this.minuteOfDay, this.shopCloseContext),
+      this.day
     );
     this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
   }
@@ -1095,7 +1097,8 @@ export class RiverMarketEngine {
           this.boatStop,
           this.reputation,
           this.minuteOfDay,
-          marketOpen
+          marketOpen,
+          this.day
         );
         this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());
       }

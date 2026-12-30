@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Minus, Plus, ReceiptText, RotateCcw, Search, Tag, Trash2, X } from 'lucide-react';
 import { CATEGORY_LABELS, CATEGORY_ORDER, PRODUCT_MAP, PRODUCTS } from '../../shared/catalog';
-import { formatClock, getMarketScheduleOpen } from '../../shared/calendar';
+import { formatClock, getMarketScheduleOpen, getVillageVisitPhase } from '../../shared/calendar';
 import {
   clampCustomRetailPrice,
   formatRupiah,
@@ -59,6 +59,8 @@ export function PosPanel({
   const [busy, setBusy] = useState(false);
   const manualClosed =
     !state.shopOpen && getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
+  const visitPhase = getVillageVisitPhase(state.day, state.minuteOfDay);
+  const atVillageClosing = state.boatStop === 'village' && visitPhase === 'closing';
 
   const stockCounts = useMemo(() => getProductStockCounts(state.batches), [state.batches]);
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null;
@@ -204,7 +206,11 @@ export function PosPanel({
               </h2>
               <p className="text-xs text-teak-700 mt-1 tabular-nums">
                 {state.boatStop === 'village' && state.shopOpen
-                  ? 'Moored at Halte Desa Seberang · Villagers coming aboard · Clock keeps running'
+                  ? visitPhase === 'active'
+                    ? 'Moored at Halte Desa Seberang · Morning visit open until 08:00 · Families queue on the landing stage · Clock keeps running'
+                    : 'Moored at Halte Desa Seberang · Family dinner run · Clock keeps running'
+                  : atVillageClosing
+                  ? 'Village visit closed at 08:00 · Finish the current sale, then sail home · Clock keeps running'
                   : state.shopOpen
                   ? 'Open for business · Clock keeps running while serving'
                   : manualClosed
@@ -317,14 +323,20 @@ export function PosPanel({
               {/* Customer queue bar */}
               <div className="px-5 py-3 border-b border-rattan-200 bg-rattan-100/70 shrink-0">
                 <div className="text-xs font-semibold text-teak-800 mb-2">
-                  Shoppers Inside Minimarket ({customers.length})
+                  {state.boatStop === 'village'
+                    ? `Village Queue on Landing Stage (${customers.length})`
+                    : `Shoppers Inside Minimarket (${customers.length})`}
                 </div>
                 {customers.length === 0 ? (
                   <p className="text-xs text-teak-700">
                     {manualClosed
                       ? 'Market is closed manually — no new shoppers will arrive. Shoppers already inside can still be served. Press O to reopen.'
                       : state.boatStop === 'village'
-                      ? 'Village kids and families are walking down the Halte Desa pier into the minimarket.'
+                      ? atVillageClosing
+                        ? 'The village visit closed at 08:00. No new villagers are walking up — finish any sale in progress, then sail home.'
+                        : visitPhase === 'active'
+                        ? 'Village families and children are walking to the landing stage and queueing on land.'
+                        : 'Village visits run Mon–Sat: Morning Visit 06:30–08:00, Family Dinner Run 15:00–19:00. Villagers arrive during a visit.'
                       : state.shopOpen
                       ? 'Customers are arriving by boat and walking inside. You can also ring up a walk-up sale anytime.'
                       : 'Shop is currently between selling sessions. Rest at home or sail to the Village Stop.'}

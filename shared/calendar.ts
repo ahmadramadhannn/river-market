@@ -48,20 +48,24 @@ export function isShopOpen(day: number, minuteOfDay: number): boolean {
 
 /**
  * Schedule-driven market openness before manual override: Home Dock follows the three daily
- * selling sessions; Village Stop welcomes shoppers all day on non-Sundays (as before).
+ * selling sessions; Village Stop is open only during a scheduled village route window.
  */
 export function getMarketScheduleOpen(boatStop: BoatStop, day: number, minuteOfDay: number): boolean {
   if (isSunday(day)) return false;
-  return boatStop === 'village' || getCurrentSession(minuteOfDay) !== null;
+  if (boatStop === 'village') return getCurrentVillageRoute(day, minuteOfDay) !== null;
+  return getCurrentSession(minuteOfDay) !== null;
 }
 
 /**
- * Identifies the current auto-open context (session at dock, whole day at village).
+ * Identifies the current auto-open context (session at dock, route window at village).
  * Empty string when the schedule itself has the market closed.
  */
 export function getMarketContextKey(boatStop: BoatStop, day: number, minuteOfDay: number): string {
   if (!getMarketScheduleOpen(boatStop, day, minuteOfDay)) return '';
-  const scope = boatStop === 'village' ? 'day' : (getCurrentSession(minuteOfDay)?.id ?? 'session');
+  const scope =
+    boatStop === 'village'
+      ? (getCurrentVillageRoute(day, minuteOfDay)?.id ?? 'window')
+      : (getCurrentSession(minuteOfDay)?.id ?? 'session');
   return `${boatStop}:${Math.max(1, Math.floor(day))}:${scope}`;
 }
 
@@ -154,8 +158,31 @@ export function getSunProgress(minuteOfDay: number): number {
 export const BOAT_DOCK_Z = 6.2;
 export const BOAT_VILLAGE_Z = 15.8;
 
+export const VILLAGE_VISIT_START_MINUTE = 6 * 60 + 30; // 06:30
+export const VILLAGE_VISIT_END_MINUTE = 8 * 60; // 08:00
+export const VILLAGE_VISIT_REMINDER_START_MINUTE = 6 * 60; // 06:00
+export const VILLAGE_VISIT_CLOSING_END_MINUTE = 8 * 60 + 30; // 08:30 grace to finish sales
+
+export type VillageVisitPhase = 'none' | 'scheduled' | 'upcoming' | 'active' | 'closing' | 'ended';
+
+/**
+ * Morning village visit phase for a given game clock (Mon–Sat only):
+ * - upcoming: 06:00–06:30 (reminder window before departure)
+ * - active: 06:30–08:00 (landing stage open for trading)
+ * - closing: 08:00–08:30 (stop closed to new shoppers; finish current sale then sail home)
+ */
+export function getVillageVisitPhase(day: number, minuteOfDay: number): VillageVisitPhase {
+  if (isSunday(day)) return 'none';
+  const m = Math.floor(minuteOfDay);
+  if (m < VILLAGE_VISIT_REMINDER_START_MINUTE) return 'scheduled';
+  if (m < VILLAGE_VISIT_START_MINUTE) return 'upcoming';
+  if (m < VILLAGE_VISIT_END_MINUTE) return 'active';
+  if (m < VILLAGE_VISIT_CLOSING_END_MINUTE) return 'closing';
+  return 'ended';
+}
+
 export interface VillageRouteWindow {
-  id: 'morning_kids' | 'afternoon_families';
+  id: 'morning_visit' | 'afternoon_families';
   label: string;
   demandSummary: string;
   startMinute: number;
@@ -164,11 +191,11 @@ export interface VillageRouteWindow {
 
 export const VILLAGE_ROUTE_WINDOWS: VillageRouteWindow[] = [
   {
-    id: 'morning_kids',
-    label: 'Morning Village Run',
-    demandSummary: 'Kids Breakfast',
-    startMinute: 6 * 60, // 06:00
-    endMinute: 9 * 60 + 30, // 09:30
+    id: 'morning_visit',
+    label: 'Morning Village Visit',
+    demandSummary: 'Breakfast Visit',
+    startMinute: VILLAGE_VISIT_START_MINUTE,
+    endMinute: VILLAGE_VISIT_END_MINUTE,
   },
   {
     id: 'afternoon_families',

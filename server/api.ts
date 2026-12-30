@@ -1,6 +1,16 @@
 import { Hono } from 'hono';
 import { GameError, RiverMarketDB } from './db';
-import type { BoatStop, GraphicsQuality, PaymentMethod, PlayerPose, RenderScale, SupplierId, UpgradeTrack } from '../shared/types';
+import type {
+  BoatStop,
+  ClockHint,
+  CustomerKind,
+  GraphicsQuality,
+  PaymentMethod,
+  PlayerPose,
+  RenderScale,
+  SupplierId,
+  UpgradeTrack,
+} from '../shared/types';
 
 export function createApiApp(db: RiverMarketDB) {
   const api = new Hono();
@@ -58,8 +68,9 @@ export function createApiApp(db: RiverMarketDB) {
   api.post('/sail', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       stop: BoatStop;
+      clock?: ClockHint;
     };
-    return c.json(db.sailBoat(body.stop));
+    return c.json(db.sailBoat(body.stop, undefined, body.clock));
   });
 
   api.post('/transfer', async (c) => {
@@ -76,6 +87,7 @@ export function createApiApp(db: RiverMarketDB) {
       items: Array<{ productId: string; quantity: number }>;
       paymentMethod: PaymentMethod;
       cashTendered?: number;
+      clock?: ClockHint;
     };
     return c.json(db.completeSale(body));
   });
@@ -128,6 +140,8 @@ export function createApiApp(db: RiverMarketDB) {
       missingItems: number;
       timedOut: boolean;
       promoBonus?: boolean;
+      customerKind?: CustomerKind;
+      clock?: ClockHint;
     };
     return c.json(db.resolveCustomer(body));
   });

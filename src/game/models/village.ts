@@ -338,7 +338,21 @@ function createStiltHouseCollider(
   // Flush with Minimarket barge south edge when moored at BOAT_VILLAGE_Z (15.8 + 3.88 = 19.68)
   const farParts = getZone('village_far_static');
   farParts.push(
-    { name: 'village_pier_deck', geometry: createBox(15.2, 0.16, 3.2), material: mat.teakMid, position: [0, 0.06, 21.2] },
+    // Halte pier wings flank the raised wooden landing stage where the boat moors
+    { name: 'village_pier_wing_w', geometry: createBox(5.15, 0.16, 3.2), material: mat.teakMid, position: [-5.125, 0.06, 21.2] },
+    { name: 'village_pier_wing_e', geometry: createBox(5.15, 0.16, 3.2), material: mat.teakMid, position: [5.125, 0.06, 21.2] },
+    // Small raised landing stage (x -2.49..2.49, z 19.6..22.8) where families & kids queue on land
+    { name: 'village_landing_stage_deck', geometry: createBox(4.98, 0.18, 3.2), material: mat.teakLight, position: [0, 0.07, 21.2] },
+    { name: 'village_landing_stage_rail_w', geometry: createBox(0.14, 0.26, 3.24), material: mat.teakDark, position: [-2.42, 0.08, 21.2] },
+    { name: 'village_landing_stage_rail_e', geometry: createBox(0.14, 0.26, 3.24), material: mat.teakDark, position: [2.42, 0.08, 21.2] },
+    { name: 'village_landing_stage_lip', geometry: createBox(4.98, 0.2, 0.16), material: mat.teakDark, position: [0, 0.09, 19.68] },
+    { name: 'village_landing_stage_threshold', geometry: createBox(4.98, 0.12, 0.16), material: mat.teakDark, position: [0, 0.07, 22.74] },
+    { name: 'village_landing_stage_seam_a', geometry: createBox(4.7, 0.03, 0.07), material: mat.teakDark, position: [0, 0.165, 20.3] },
+    { name: 'village_landing_stage_seam_b', geometry: createBox(4.7, 0.03, 0.07), material: mat.teakDark, position: [0, 0.165, 22.1] },
+    { name: 'village_landing_stage_lamp_w', geometry: createBox(0.22, 0.24, 0.22), material: mat.lanternGlow, position: [-2.42, 1.12, 22.55] },
+    { name: 'village_landing_stage_lamp_e', geometry: createBox(0.22, 0.24, 0.22), material: mat.lanternGlow, position: [2.42, 1.12, 22.55] },
+    { name: 'village_landing_stage_cap_w', geometry: createBox(0.3, 0.06, 0.3), material: mat.teakDark, position: [-2.42, 1.28, 22.55] },
+    { name: 'village_landing_stage_cap_e', geometry: createBox(0.3, 0.06, 0.3), material: mat.teakDark, position: [2.42, 1.28, 22.55] },
     { name: 'village_pier_bumper', geometry: createBox(15.4, 0.18, 0.22), material: mat.teakDark, position: [0, 0.08, 19.65] },
     // Dirt plaza connecting Village Stop Pier to all opposite-bank kampung homes
     { name: 'village_plaza_dirt', geometry: createBox(18.0, 0.06, 3.4), material: mat.dirt, position: [0, 0.14, 24.4] },
@@ -355,6 +369,8 @@ function createStiltHouseCollider(
     postBoxes.push({ x: px, y: -0.35, z: 19.75, w: 0.26, h: 1.4, d: 0.26 });
   }
   postBoxes.push(
+    { x: -2.42, y: 0.55, z: 22.55, w: 0.16, h: 1.1, d: 0.16 },
+    { x: 2.42, y: 0.55, z: 22.55, w: 0.16, h: 1.1, d: 0.16 },
     { x: -6.1, y: 1.24, z: 21.2, w: 0.16, h: 2.35, d: 0.16 },
     { x: -3.7, y: 1.24, z: 21.2, w: 0.16, h: 2.35, d: 0.16 },
     { x: -6.1, y: 1.28, z: 22.5, w: 0.16, h: 2.45, d: 0.16 },
@@ -369,6 +385,8 @@ function createStiltHouseCollider(
     { id: 'village_water_far_r', label: 'Opposite bank water edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: 7.65, maxX: 50, minZ: 19.2, maxZ: 20.3, minY: 0, maxY: 1.5 } },
     { id: 'village_pier_edge_l', label: 'Village pier water edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: -7.65, maxX: -1.96, minZ: 19.2, maxZ: 19.85, minY: 0, maxY: 1.5 } },
     { id: 'village_pier_edge_r', label: 'Village pier water edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: 1.96, maxX: 7.65, minZ: 19.2, maxZ: 19.85, minY: 0, maxY: 1.5 } },
+    { id: 'village_stage_post_l', label: 'Landing stage lamp post', solid: true, tag: 'prop', shape: { kind: 'circle', cx: -2.42, cz: 22.55, radius: 0.14 } },
+    { id: 'village_stage_post_r', label: 'Landing stage lamp post', solid: true, tag: 'prop', shape: { kind: 'circle', cx: 2.42, cz: 22.55, radius: 0.14 } },
     { id: 'village_shelter_col', label: 'Village stop waiting shelter', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -6.25, maxX: -3.55, minZ: 21.1, maxZ: 22.6, minY: 0, maxY: 2.7 } },
     { id: 'village_sign_col', label: 'Halte Desa signboard', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: 3.45, maxX: 5.95, minZ: 20.95, maxZ: 22.45, minY: 0, maxY: 2.4 } },
     { id: 'village_plaza_bound_n', label: 'Village plaza edge', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -15.2, maxX: 15.2, minZ: 24.95, maxZ: 25.8, minY: 0, maxY: 2.4 } },
@@ -441,7 +459,7 @@ function createStiltHouseCollider(
   // Painted "HALTE DESA SEBERANG" Village Stopping Point signboard
   const halteTex = createSignTexture(
     'HALTE DESA SEBERANG',
-    'KIDS BREAKFAST · FAMILY DINNER STOP',
+    'MORNING VISIT 06:30–08:00 · DINNER RUN 15:00–19:00',
     '#1f5e59',
     '#faf7f2',
     '#e0a943'

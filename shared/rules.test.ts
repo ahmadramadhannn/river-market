@@ -20,13 +20,23 @@ import {
   getMarketContextKey,
   getMarketScheduleOpen,
   getNextRestTarget,
+  getVillageVisitPhase,
   isMarketManualClosed,
   isMarketOpenEffective,
-  isMorningVillagePeriod,
   isShopOpen,
   isSunday,
+  VILLAGE_VISIT_END_MINUTE,
+  VILLAGE_VISIT_START_MINUTE,
   VILLAGE_ROUTE_WINDOWS,
 } from './calendar';
+import {
+  calculateVillageVisitReputationDelta,
+  getVillageDemandPool,
+  KID_BREAKFAST_PRODUCT_IDS,
+  KID_MAX_ITEM_PRICE,
+  MORNING_FAMILY_PRODUCT_IDS,
+  VILLAGE_VISIT_MISSED_REP_PENALTY,
+} from './villageVisit';
 import { PRODUCT_MAP } from './catalog';
 import type { LedgerEntry, SaleRecord, StockBatch } from './types';
 
@@ -172,10 +182,13 @@ test('market open/close schedule defaults and manual close override scoped to it
   assert.equal(getMarketScheduleOpen('dock', 1, 400), true);
   assert.equal(getMarketScheduleOpen('dock', 1, 600), false);
   assert.equal(getMarketScheduleOpen('dock', 7, 400), false);
-  assert.equal(getMarketScheduleOpen('village', 1, 600), true);
-  assert.equal(getMarketScheduleOpen('village', 7, 600), false);
+  assert.equal(getMarketScheduleOpen('village', 1, 420), true);
+  assert.equal(getMarketScheduleOpen('village', 1, 600), false);
+  assert.equal(getMarketScheduleOpen('village', 1, 16 * 60), true);
+  assert.equal(getMarketScheduleOpen('village', 7, 420), false);
   assert.equal(isMarketOpenEffective('dock', 1, 400, ''), true);
-  assert.equal(isMarketOpenEffective('village', 1, 600, ''), true);
+  assert.equal(isMarketOpenEffective('village', 1, 420, ''), true);
+  assert.equal(isMarketOpenEffective('village', 1, 600, ''), false);
 
   // Manual close during Morning session closes dock immediately and persists through the session
   const morningKey = getMarketContextKey('dock', 1, 400);
@@ -193,34 +206,77 @@ test('market open/close schedule defaults and manual close override scoped to it
   assert.equal(isMarketOpenEffective('dock', 2, 400, morningKey), true);
   assert.equal(isMarketOpenEffective('village', 1, 450, morningKey), true);
 
-  // Village manual close applies all day there and auto-resets next non-Sunday day
+  // Village manual close applies to the morning visit window only and auto-resets on the next window/day
   const villageKey = getMarketContextKey('village', 1, 450);
-  assert.equal(villageKey, 'village:1:day');
-  assert.equal(isMarketOpenEffective('village', 1, 1100, villageKey), false);
-  assert.equal(isMarketOpenEffective('village', 2, 1100, villageKey), true);
+  assert.equal(villageKey, 'village:1:morning_visit');
+  assert.equal(isMarketManualClosed('village', 1, 479, villageKey), true);
+  assert.equal(isMarketOpenEffective('village', 1, 479, villageKey), false);
+  assert.equal(isMarketManualClosed('village', 1, 16 * 60, villageKey), false);
+  assert.equal(isMarketOpenEffective('village', 1, 16 * 60, villageKey), true);
+  assert.equal(isMarketOpenEffective('village', 2, 16 * 60, villageKey), true);
 
   // Sunday stays closed regardless of context strings
   assert.equal(isMarketOpenEffective('village', 7, 700, ''), false);
   assert.equal(isMarketOpenEffective('dock', 7, 400, ''), false);
 });
 
-test('village stopping point schedules morning kids breakfast and afternoon family dinner runs', () => {
+test('village stopping point schedules morning visit (06:30–08:00) and afternoon family dinner runs', () => {
   assert.equal(VILLAGE_ROUTE_WINDOWS.length, 2);
+  assert.equal(VILLAGE_VISIT_START_MINUTE, 390);
+  assert.equal(VILLAGE_VISIT_END_MINUTE, 480);
   const morningRun = getCurrentVillageRoute(1, 7 * 60 + 15);
-  assert.equal(morningRun?.id, 'morning_kids');
-  assert.equal(morningRun?.demandSummary, 'Kids Breakfast');
-  assert.equal(isMorningVillagePeriod(7 * 60 + 15), true);
+  assert.equal(morningRun?.id, 'morning_visit');
+  assert.equal(morningRun?.label, 'Morning Village Visit');
+  assert.equal(morningRun?.demandSummary, 'Breakfast Visit');
+  assert.equal(getCurrentVillageRoute(1, 6 * 60 + 29), null);
+  assert.equal(getCurrentVillageRoute(1, 8 * 60), null);
 
   assert.equal(getCurrentVillageRoute(1, 12 * 60), null);
-  assert.equal(isMorningVillagePeriod(12 * 60), false);
 
   const afternoonRun = getCurrentVillageRoute(2, 16 * 60 + 30);
   assert.equal(afternoonRun?.id, 'afternoon_families');
   assert.equal(afternoonRun?.demandSummary, 'Family Dinner');
-  assert.equal(isMorningVillagePeriod(16 * 60 + 30), false);
 
   // Sunday has no scheduled village route
   assert.equal(getCurrentVillageRoute(7, 7 * 60 + 30), null);
+});
+
+test('morning village visit phases follow the game clock (Mon–Sat)', () => {
+  assert.equal(getVillageVisitPhase(1, 5 * 60 + 59), 'scheduled');
+  assert.equal(getVillageVisitPhase(1, 6 * 60), 'upcoming');
+  assert.equal(getVillageVisitPhase(1, 6 * 60 + 29), 'upcoming');
+  assert.equal(getVillageVisitPhase(1, 6 * 60 + 30), 'active');
+  assert.equal(getVillageVisitPhase(1, 7 * 60 + 59), 'active');
+  assert.equal(getVillageVisitPhase(1, 8 * 60), 'closing');
+  assert.equal(getVillageVisitPhase(1, 8 * 60 + 29), 'closing');
+  assert.equal(getVillageVisitPhase(1, 8 * 60 + 30), 'ended');
+  assert.equal(getVillageVisitPhase(1, 17 * 60), 'ended');
+  assert.equal(getVillageVisitPhase(7, 7 * 60), 'none');
+});
+
+test('village visit demand uses existing breakfast products and kids buy cheap items', () => {
+  for (const id of MORNING_FAMILY_PRODUCT_IDS) {
+    assert.ok(PRODUCT_MAP[id], `morning family product ${id} must exist in catalog`);
+  }
+  for (const id of KID_BREAKFAST_PRODUCT_IDS) {
+    const product = PRODUCT_MAP[id];
+    assert.ok(product, `kid product ${id} must exist in catalog`);
+    assert.ok(product.sellPrice <= KID_MAX_ITEM_PRICE, `${id} must be <= ${KID_MAX_ITEM_PRICE}`);
+  }
+  assert.deepEqual(getVillageDemandPool('village_kid', true), KID_BREAKFAST_PRODUCT_IDS);
+  assert.deepEqual(getVillageDemandPool('village_family', true), MORNING_FAMILY_PRODUCT_IDS);
+  assert.notDeepEqual(getVillageDemandPool('village_family', false), MORNING_FAMILY_PRODUCT_IDS);
+  assert.deepEqual(getVillageDemandPool('boat', true), []);
+
+  assert.equal(calculateVillageVisitReputationDelta({ served: true, missingItems: 0, timedOut: false }), 3);
+  assert.equal(
+    calculateVillageVisitReputationDelta({ served: true, missingItems: 0, timedOut: false, promoBonus: true }),
+    4
+  );
+  assert.equal(calculateVillageVisitReputationDelta({ served: true, missingItems: 1, timedOut: false }), -1);
+  assert.equal(calculateVillageVisitReputationDelta({ served: false, missingItems: 0, timedOut: false }), -2);
+  assert.equal(calculateVillageVisitReputationDelta({ served: false, missingItems: 0, timedOut: true }), -4);
+  assert.equal(VILLAGE_VISIT_MISSED_REP_PENALTY, -2);
 });
 
 import { getNextUpgradeLevel, getUpgradeLevel } from './upgrades';
