@@ -5,6 +5,7 @@ import type {
   GraphicsQuality,
   PaymentMethod,
   PlayerPose,
+  RenderScale,
   SaleRecord,
   SupplierId,
   UpgradeTrack,
@@ -104,7 +105,7 @@ export function useGameMutations() {
   });
 
   const updateSettings = useMutation({
-    mutationFn: (payload: { graphicsQuality: GraphicsQuality }) =>
+    mutationFn: (payload: { graphicsQuality?: GraphicsQuality; renderScale?: RenderScale }) =>
       apiRequest<GameStateSnapshot>('/settings', { method: 'POST', body: JSON.stringify(payload) }),
     onSuccess: setSnapshot,
   });

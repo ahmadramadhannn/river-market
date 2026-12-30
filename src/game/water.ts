@@ -12,6 +12,7 @@ export interface PlanarWater {
   ) => void;
   setSunColors: (horizonColor: THREE.Color, deepColor: THREE.Color) => void;
   setRainIntensity: (intensity: number, fogNear?: number, fogFar?: number) => void;
+  setQualityScale: (scalePct: number) => void;
   dispose: () => void;
 }
 
@@ -28,6 +29,8 @@ export function createPlanarWater(
 ): PlanarWater {
   const rtW = isSoftwareGl ? 256 : 512;
   const rtH = isSoftwareGl ? 160 : 320;
+  const baseRtW = rtW;
+  const baseRtH = rtH;
   const rt = new THREE.WebGLRenderTarget(rtW, rtH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -152,6 +155,10 @@ export function createPlanarWater(
       uniforms.uRainIntensity.value = Math.max(0, Math.min(1, intensity));
       if (fogNear !== undefined) uniforms.uFogNear.value = fogNear;
       if (fogFar !== undefined) uniforms.uFogFar.value = fogFar;
+    },
+    setQualityScale: (scalePct: number) => {
+      const f = Math.max(0.25, Math.min(1, scalePct / 100));
+      rt.setSize(Math.max(96, Math.round(baseRtW * f)), Math.max(64, Math.round(baseRtH * f)));
     },
     renderReflection: (renderer, scene, camera, enabled, elapsed) => {
       uniforms.uTime.value = elapsed;

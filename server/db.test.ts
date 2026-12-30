@@ -134,8 +134,14 @@ test('boat upgrades, custom retail pricing/promos, and new-game reset persist pr
     });
     assert.equal(repRes.delta, 4);
 
+    // Render scale setting persists and resets to 100%
+    const scaled = db.updateSettings({ renderScale: 75 });
+    assert.equal(scaled.renderScale, 75);
+    assert.equal(db.updateSettings({ renderScale: 50 }).renderScale, 50);
+
     // Resetting game restores all tiers & default pricing
     const reset = db.resetGame();
+    assert.equal(reset.renderScale, 100);
     assert.equal(reset.cargoTier, 1);
     assert.equal(reset.engineTier, 1);
     assert.equal(reset.boatCargoCap, 64);

@@ -45,6 +45,7 @@ import type {
   PlaceId,
   PlayerPose,
   ProductPricing,
+  RenderScale,
   SaleItemRecord,
   SaleRecord,
   StockBatch,
@@ -86,6 +87,7 @@ export class RiverMarketDB {
         cash INTEGER NOT NULL,
         reputation INTEGER NOT NULL,
         graphics_quality TEXT NOT NULL,
+        render_scale INTEGER NOT NULL DEFAULT 100,
         warehouse_freezer_cap INTEGER NOT NULL,
         boat_cargo_cap INTEGER NOT NULL,
         boat_cooler_cap INTEGER NOT NULL,
@@ -175,6 +177,9 @@ export class RiverMarketDB {
     }
     if (!colNames.has('engine_tier')) {
       this.db.exec('ALTER TABLE game_state ADD COLUMN engine_tier INTEGER NOT NULL DEFAULT 1;');
+    }
+    if (!colNames.has('render_scale')) {
+      this.db.exec('ALTER TABLE game_state ADD COLUMN render_scale INTEGER NOT NULL DEFAULT 100;');
     }
   }
 
@@ -457,6 +462,9 @@ export class RiverMarketDB {
       cash: Number(row.cash),
       reputation: Number(row.reputation),
       graphicsQuality: String(row.graphics_quality) as GraphicsQuality,
+      renderScale: (Number(row.render_scale) === 50 || Number(row.render_scale) === 75
+        ? Number(row.render_scale)
+        : 100) as RenderScale,
       warehouseFreezerCap: Number(row.warehouse_freezer_cap),
       boatCargoCap: Number(row.boat_cargo_cap),
       boatCoolerCap: Number(row.boat_cooler_cap),
@@ -549,10 +557,13 @@ export class RiverMarketDB {
     });
   }
 
-  public updateSettings(input: { graphicsQuality?: GraphicsQuality }): GameStateSnapshot {
+  public updateSettings(input: { graphicsQuality?: GraphicsQuality; renderScale?: RenderScale }): GameStateSnapshot {
     return this.withTransaction(() => {
       if (input.graphicsQuality === 'high' || input.graphicsQuality === 'low') {
         this.db.prepare('UPDATE game_state SET graphics_quality = ? WHERE id = 1').run(input.graphicsQuality);
+      }
+      if (input.renderScale === 100 || input.renderScale === 75 || input.renderScale === 50) {
+        this.db.prepare('UPDATE game_state SET render_scale = ? WHERE id = 1').run(input.renderScale);
       }
       return this.getSnapshotInternal();
     });

@@ -31,6 +31,8 @@ export type MovementType =
 
 export type GraphicsQuality = 'high' | 'low';
 
+export type RenderScale = 100 | 75 | 50;
+
 export type UpgradeTrack = 'cargo' | 'cooler' | 'engine';
 
 export interface ProductPricing {
@@ -174,6 +176,7 @@ export interface GameStateSnapshot {
   cash: number; // Whole Rupiah
   reputation: number; // 0..100
   graphicsQuality: GraphicsQuality;
+  renderScale: RenderScale;
   warehouseFreezerCap: number;
   boatCargoCap: number;
   boatCoolerCap: number;

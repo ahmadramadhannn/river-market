@@ -23,6 +23,7 @@ import type {
   PlayerPose,
   ProductPricing,
   ProjectedCustomerOrder,
+  RenderScale,
   StockBatch,
 } from '../../shared/types';
 import { getUpgradeLevel } from '../../shared/upgrades';
@@ -158,6 +159,8 @@ export class RiverMarketEngine {
   private panelOpen = false;
   private clockPaused = false;
   private graphicsQuality: GraphicsQuality = 'high';
+  private renderScale: RenderScale = 100;
+  private readonly basePixelRatio: number;
   private showColliders = false;
 
   // Player kinematic state
@@ -269,7 +272,8 @@ export class RiverMarketEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.basePixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(this.basePixelRatio);
     this.renderer.shadowMap.enabled = false;
 
     const w = Math.max(1, container.clientWidth);
@@ -445,6 +449,15 @@ export class RiverMarketEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+  }
+
+  private applyRenderScale(): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setPixelRatio(this.basePixelRatio * (this.renderScale / 100));
+    this.renderer.setSize(w, h);
+    this.water.setQualityScale(this.renderScale);
   }
 
   private bindEvents(): void {
@@ -626,6 +639,7 @@ export class RiverMarketEngine {
     minuteOfDay: number;
     reputation: number;
     graphicsQuality: GraphicsQuality;
+    renderScale?: RenderScale;
     boatStop?: BoatStop;
     engineTier?: number;
     batches?: StockBatch[];
@@ -636,6 +650,10 @@ export class RiverMarketEngine {
     this.minuteOfDay = data.minuteOfDay;
     this.reputation = data.reputation;
     this.graphicsQuality = data.graphicsQuality;
+    if (data.renderScale !== undefined && data.renderScale !== this.renderScale) {
+      this.renderScale = data.renderScale;
+      this.applyRenderScale();
+    }
     if (data.engineTier !== undefined) {
       this.sailDuration = getUpgradeLevel('engine', data.engineTier).sailAnimSeconds ?? 2.0;
     }

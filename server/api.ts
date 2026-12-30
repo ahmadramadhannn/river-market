@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { GameError, RiverMarketDB } from './db';
-import type { BoatStop, GraphicsQuality, PaymentMethod, PlayerPose, SupplierId, UpgradeTrack } from '../shared/types';
+import type { BoatStop, GraphicsQuality, PaymentMethod, PlayerPose, RenderScale, SupplierId, UpgradeTrack } from '../shared/types';
 
 export function createApiApp(db: RiverMarketDB) {
   const api = new Hono();
@@ -34,6 +34,7 @@ export function createApiApp(db: RiverMarketDB) {
   api.post('/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       graphicsQuality?: GraphicsQuality;
+      renderScale?: RenderScale;
     };
     return c.json(db.updateSettings(body));
   });

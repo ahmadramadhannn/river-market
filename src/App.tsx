@@ -14,6 +14,7 @@ import type {
   ActiveCustomerData,
   BoatStop,
   GraphicsQuality,
+  RenderScale,
   PaymentMethod,
   PlayerPose,
   ProjectedCustomerOrder,
@@ -110,6 +111,7 @@ function RiverMarketShell() {
       minuteOfDay: serverState.minuteOfDay,
       reputation: serverState.reputation,
       graphicsQuality: serverState.graphicsQuality,
+      renderScale: serverState.renderScale,
       boatStop: serverState.boatStop,
       engineTier: serverState.engineTier,
       batches: serverState.batches,
@@ -165,6 +167,7 @@ function RiverMarketShell() {
           minuteOfDay: next.minuteOfDay,
           reputation: serverState.reputation,
           graphicsQuality: serverState.graphicsQuality,
+      renderScale: serverState.renderScale,
           boatStop: serverState.boatStop,
           engineTier: serverState.engineTier,
           batches: serverState.batches,
@@ -216,6 +219,7 @@ function RiverMarketShell() {
       minuteOfDay: serverState.minuteOfDay,
       reputation: serverState.reputation,
       graphicsQuality: serverState.graphicsQuality,
+      renderScale: serverState.renderScale,
       boatStop: serverState.boatStop,
       engineTier: serverState.engineTier,
       batches: serverState.batches,
@@ -287,6 +291,11 @@ function RiverMarketShell() {
   const handleSetGraphics = async (q: GraphicsQuality) => {
     await mutations.updateSettings.mutateAsync({ graphicsQuality: q });
     showNotice(`Graphics set to ${q === 'high' ? 'High (reflections on)' : 'Low (faster)'}.`);
+  };
+
+  const handleSetRenderScale = async (scale: RenderScale) => {
+    await mutations.updateSettings.mutateAsync({ renderScale: scale });
+    showNotice(`Render scale set to ${scale}%.`);
   };
 
   const handleTravel = async (supplierId: SupplierId) => {
@@ -494,9 +503,11 @@ function RiverMarketShell() {
       {mergedState && panel === 'pause' && (
         <PauseMenu
           graphicsQuality={mergedState.graphicsQuality}
+          renderScale={mergedState.renderScale}
           showFpsCounter={showFpsCounter}
           onResume={() => setPanel(null)}
           onSetGraphics={handleSetGraphics}
+          onSetRenderScale={handleSetRenderScale}
           onToggleFpsCounter={() => {
             setShowFpsCounter((prev) => {
               const next = !prev;

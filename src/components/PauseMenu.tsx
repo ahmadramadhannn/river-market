@@ -1,10 +1,12 @@
-import type { GraphicsQuality } from '../../shared/types';
+import type { GraphicsQuality, RenderScale } from '../../shared/types';
 
 interface PauseMenuProps {
   graphicsQuality: GraphicsQuality;
+  renderScale: RenderScale;
   showFpsCounter: boolean;
   onResume: () => void;
   onSetGraphics: (q: GraphicsQuality) => void;
+  onSetRenderScale: (s: RenderScale) => void;
   onToggleFpsCounter: () => void;
   onNewGame: () => void;
   onReturnTitle: () => void;
@@ -12,9 +14,11 @@ interface PauseMenuProps {
 
 export function PauseMenu({
   graphicsQuality,
+  renderScale,
   showFpsCounter,
   onResume,
   onSetGraphics,
+  onSetRenderScale,
   onToggleFpsCounter,
   onNewGame,
   onReturnTitle,
@@ -73,6 +77,32 @@ export function PauseMenu({
               Low (Faster)
             </button>
           </div>
+          <div className="flex items-center justify-between gap-3 mt-4 pt-4 border-t border-rattan-200">
+            <div>
+              <div className="text-xs font-semibold text-teak-800">Render Scale</div>
+              <div className="text-[11px] text-teak-600">
+                Lower scale = fewer pixels = higher FPS
+              </div>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-rattan-100 rounded-lg">
+              {([100, 75, 50] as RenderScale[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onSetRenderScale(s)}
+                  aria-pressed={renderScale === s}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    renderScale === s
+                      ? 'bg-paper-50 text-teak-950 shadow-sm'
+                      : 'text-teak-700 hover:text-teak-950'
+                  }`}
+                >
+                  {s}%
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between gap-3 mt-4 pt-4 border-t border-rattan-200">
             <div>
               <div className="text-xs font-semibold text-teak-800">FPS Counter</div>
