@@ -364,9 +364,10 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   root.add(bakedShadows.mesh);
   disposers.push(bakedShadows.dispose);
 
-  // Sparse small decals on dock & village surfaces, merged per spatial zone onto the shared world atlas
-  const decals = buildVillageAndDockDecals(mat, worldOccluders);
+  // Sparse small decals on dock, village & interior floors, merged per spatial zone onto the shared world atlas
+  const decals = buildVillageAndDockDecals(mat, worldOccluders, boatOccluders);
   root.add(decals.group);
+  shopBoat.group.add(decals.boatGroup);
   disposers.push(decals.dispose);
 
   // Freeze static foliage parent transform
@@ -424,6 +425,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
 
   const updateLod = (camera: THREE.Camera, frustum: THREE.Frustum) => {
     shopBoat.setShelfPropsVisible(isBoatInteriorVisible(camera, frustum));
+    decals.boatGroup.visible = shopBoat.areShelfPropsVisible();
     for (const e of detailLodEntries) {
       const dist = Math.max(0, camera.position.distanceTo(e.center) - e.radius);
       e.visible = e.visible ? dist <= 35 : dist < 30;

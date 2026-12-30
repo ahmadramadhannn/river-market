@@ -13,7 +13,9 @@ import {
   getExpectedDecalCount,
   polygonsOverlap,
   type Pt2,
+  SHOP_FLOOR_LOCAL_Y,
 } from './decalPlan';
+import { buildShopBoatColliders } from './shopBoat';
 
 test('decal atlas tiles use the six free cells without colliding with world tiles', () => {
   const indices = DECAL_KINDS.map((k) => DECAL_TILE_INDICES[k]);
@@ -34,7 +36,7 @@ test('all requested decal items are placed (no starved regions) and count stays 
   assert.ok(placements.length >= 130 && placements.length <= 190, `sparse count out of range: ${placements.length}`);
 
   const zones = new Set(placements.map((p) => p.zone));
-  assert.ok(zones.size >= 10 && zones.size <= 14, `unexpected zone count: ${zones.size}`);
+  assert.ok(zones.size >= 12 && zones.size <= 16, `unexpected zone count: ${zones.size}`);
 
   const kinds = new Set(placements.map((p) => p.kind));
   assert.deepEqual([...kinds].sort(), [...DECAL_KINDS].sort());
@@ -46,8 +48,10 @@ test('ground decals sit lifted on their exact surface inside bounds, off paths &
   const ground = placements.filter((p) => p.orientation === 'ground');
   assert.ok(ground.length >= 100);
 
-  const allPolys: Pt2[][] = [];
+  const allPolysBySpace = new Map<string, Pt2[][]>();
   for (const p of ground) {
+    const allPolys = allPolysBySpace.get(p.space) ?? [];
+    allPolysBySpace.set(p.space, allPolys);
     const info = infos.get(p.surfaceId);
     assert.ok(info, `missing surface info ${p.surfaceId}`);
     assert.equal(info.orientation, 'ground');
@@ -112,4 +116,87 @@ test('wall decals stay on their wall plane, clear of windows/trim, and non-overl
     byWall.set(key, list);
   }
   assert.ok(WALL_DECAL_LIFT > 0 && WALL_DECAL_LIFT < 0.02);
+});
+
+test('shop interior floor decals live in boat-local space, clear of every fixture collider and barge wall', () => {
+  const placements = generateDecalPlacements();
+  const shop = placements.filter((p) => p.space === 'boat');
+  assert.equal(shop.length, 12);
+  assert.equal(new Set(shop.map((p) => p.zone)).size, 1);
+  assert.equal(shop[0].zone, 'decal_shop_interior');
+
+  const fixturePolys: Pt2[][] = [];
+  for (const c of buildShopBoatColliders(0, 0, 'dock')) {
+    if (c.shape.kind !== 'aabb') continue;
+    if (c.tag !== 'furniture' && !(c.tag === 'prop' && c.shape.minZ < 3.0)) continue;
+    const { minX, maxX, minZ, maxZ } = c.shape;
+    fixturePolys.push([
+      [minX, minZ],
+      [maxX, minZ],
+      [maxX, maxZ],
+      [minX, maxZ],
+    ]);
+  }
+  assert.ok(fixturePolys.length >= 7);
+
+  const polys: Pt2[][] = [];
+  for (const p of shop) {
+    assert.equal(p.orientation, 'ground');
+    assert.equal(p.surfaceId, 'shop_interior_floor');
+    assert.ok(Math.abs(p.y - (SHOP_FLOOR_LOCAL_Y + GROUND_DECAL_LIFT)) < 1e-9);
+    const corners = decalGroundCorners(p.x, p.z, p.w, p.h, p.yaw);
+    for (const [cx, cz] of corners) {
+      assert.ok(Math.abs(cx) <= 5.86 && cz >= -2.46 && cz <= 2.46, `shop decal off floor margin: ${cx},${cz}`);
+    }
+    for (const fp of fixturePolys) {
+      assert.ok(!polygonsOverlap(corners, fp, 0.04), `shop decal overlaps fixture collider at ${p.x},${p.z}`);
+    }
+    for (const prev of polys) {
+      assert.ok(!polygonsOverlap(corners, prev, 0.2), 'shop decals overlap each other');
+    }
+    polys.push(corners);
+  }
+});
+
+test('warehouse interior floor decals sit on interior slab, sparse and clear of racks, freezer and walls', () => {
+  const placements = generateDecalPlacements();
+  const wh = placements.filter((p) => p.surfaceId === 'warehouse_interior_floor');
+  assert.equal(wh.length, 8);
+  const polys: Pt2[][] = [];
+  const fixedBoxes: Pt2[][] = [
+    [
+      [4.45, -8.35],
+      [5.65, -8.35],
+      [5.65, -4.65],
+      [4.45, -4.65],
+    ],
+    [
+      [6.05, -8.58],
+      [9.55, -8.58],
+      [9.55, -7.7],
+      [6.05, -7.7],
+    ],
+    [
+      [8.65, -7.08],
+      [10.45, -7.08],
+      [10.45, -6.04],
+      [8.65, -6.04],
+    ],
+  ];
+  for (const p of wh) {
+    assert.equal(p.zone, 'decal_warehouse_interior');
+    assert.equal(p.space, 'world');
+    assert.ok(Math.abs(p.y - (0.2 + GROUND_DECAL_LIFT)) < 1e-9);
+    const corners = decalGroundCorners(p.x, p.z, p.w, p.h, p.yaw);
+    for (const [cx, cz] of corners) {
+      assert.ok(cx >= 4.5 && cx <= 10.5 && cz >= -8.45 && cz <= -3.95, `warehouse decal near wall: ${cx},${cz}`);
+    }
+    for (const box of fixedBoxes) {
+      assert.ok(!polygonsOverlap(corners, box, 0.04), 'warehouse decal overlaps rack/freezer');
+    }
+    for (const prev of polys) {
+      assert.ok(!polygonsOverlap(corners, prev, 0.2), 'warehouse decals overlap each other');
+    }
+    polys.push(corners);
+  }
 });

@@ -44,6 +44,8 @@ export interface DecalPlacement {
   zone: string;
   kind: DecalKind;
   orientation: 'ground' | 'wall';
+  /** World space (static terrain/buildings) or shop-boat local space (rides the barge transform). */
+  space: 'world' | 'boat';
   /**
    * Ground: world decal center with GROUND_DECAL_LIFT already applied.
    * Wall: world point ON the wall face at decal center (mesh builder offsets along normal).
@@ -83,6 +85,7 @@ interface RectUV {
 interface GroundRegion {
   id: string;
   zone: string;
+  space?: 'world' | 'boat';
   cx: number;
   cz: number;
   yaw: number;
@@ -649,8 +652,8 @@ const GROUND_REGIONS: readonly GroundRegion[] = [
     ],
   },
   {
-    id: 'warehouse_slab',
-    zone: 'decal_near_storage',
+    id: 'warehouse_interior_floor',
+    zone: 'decal_warehouse_interior',
     cx: 7.5,
     cz: -6.2,
     yaw: 0,
@@ -658,15 +661,18 @@ const GROUND_REGIONS: readonly GroundRegion[] = [
     halfV: 2.2,
     surfaceY: 0.2,
     obstacles: [
-      { u0: -3.1, u1: -1.85, v0: -2.2, v1: 1.55 },
-      { u0: -1.45, u1: 2.05, v0: -2.4, v1: -1.5 },
-      { u0: 1.1, u1: 3.0, v0: -0.9, v1: 0.2 },
+      { u0: -3.2, u1: -1.82, v0: -2.3, v1: 1.62 },
+      { u0: -3.2, u1: 3.2, v0: -2.5, v1: -1.46 },
+      { u0: 1.1, u1: 3.2, v0: -0.9, v1: 0.2 },
+      { u0: -3.2, u1: -1.05, v0: 2.1, v1: 2.6 },
+      { u0: 1.05, u1: 3.2, v0: 2.1, v1: 2.6 },
     ],
-    minGap: 0.25,
+    minGap: 0.24,
     seed: 112,
     items: [
-      { kind: 'crack', count: 2, w: [0.85, 1.2], h: [0.3, 0.4], tiltMax: 0.8, tints: NATURAL_TINTS },
-      { kind: 'stain', count: 2, w: [0.65, 0.9], h: [0.5, 0.7], tints: NATURAL_TINTS },
+      { kind: 'stain', count: 4, w: [0.5, 0.85], h: [0.38, 0.62], tints: NATURAL_TINTS },
+      { kind: 'crack', count: 3, w: [0.7, 1.05], h: [0.24, 0.34], tiltMax: 0.9, tints: NATURAL_TINTS },
+      { kind: 'moss', count: 1, w: [0.42, 0.58], h: [0.3, 0.42], tiltMax: 0.5, tints: NATURAL_TINTS },
     ],
   },
   {
@@ -950,6 +956,44 @@ const GROUND_REGIONS: readonly GroundRegion[] = [
   },
 ];
 
+/** Interior tiled floor of the floating minimarket barge, in boat-local coordinates (floor top local Y = 0.54). */
+export const SHOP_FLOOR_LOCAL_Y = 0.54;
+
+function buildShopInteriorRegion(): GroundRegion {
+  // Mirrors furniture/prop AABBs from buildShopBoatColliders(0, 0, ...) (+0.05m pad, cross-checked in tests)
+  const obstacles: RectUV[] = [
+    { u0: 2.25, u1: 4.65, v0: -1.67, v1: -0.83 },
+    { u0: -3.33, u1: -2.37, v0: -1.5, v1: 1.1 },
+    { u0: 0.17, u1: 1.13, v0: -1.5, v1: 1.1 },
+    { u0: -6.07, u1: -4.97, v0: -2.1, v1: 1.7 },
+    { u0: 5.03, u1: 6.07, v0: 0.01, v1: 2.57 },
+    { u0: -2.97, u1: -2.23, v0: 1.89, v1: 2.53 },
+    { u0: -4.47, u1: -3.73, v0: -2.7, v1: -2.0 },
+  ];
+  return {
+    id: 'shop_interior_floor',
+    zone: 'decal_shop_interior',
+    space: 'boat',
+    cx: 0,
+    cz: 0,
+    yaw: 0,
+    halfU: 5.85,
+    halfV: 2.45,
+    surfaceY: SHOP_FLOOR_LOCAL_Y,
+    obstacles,
+    minGap: 0.24,
+    seed: 601,
+    items: [
+      { kind: 'stain', count: 9, w: [0.38, 0.68], h: [0.3, 0.52], tints: NATURAL_TINTS },
+      { kind: 'crack', count: 3, w: [0.5, 0.78], h: [0.2, 0.3], tiltMax: 1.2, tints: NATURAL_TINTS },
+    ],
+  };
+}
+
+function allGroundRegions(): GroundRegion[] {
+  return [...GROUND_REGIONS, ...buildPathRegions(), buildShopInteriorRegion()];
+}
+
 function buildPathRegions(): GroundRegion[] {
   const out: GroundRegion[] = [];
   const laneSets: Record<string, ItemRule[]> = {
@@ -1124,12 +1168,14 @@ let cachedPlacements: DecalPlacement[] | null = null;
 export function generateDecalPlacements(): DecalPlacement[] {
   if (cachedPlacements) return cachedPlacements.map((p) => ({ ...p }));
   const worldObstacles = getGroundObstaclePolygons().map((o) => o.poly);
-  const placedGroundPolys: Pt2[][] = [];
+  const placedWorldGroundPolys: Pt2[][] = [];
+  const placedBoatGroundPolys: Pt2[][] = [];
   const result: DecalPlacement[] = [];
 
-  const allGround = [...GROUND_REGIONS, ...buildPathRegions()];
-  for (const region of allGround) {
+  for (const region of allGroundRegions()) {
     const rnd = mulberry32(region.seed);
+    const space = region.space ?? 'world';
+    const groundPolys = space === 'boat' ? placedBoatGroundPolys : placedWorldGroundPolys;
     const minGap = region.minGap ?? 0.28;
     const localObstacles = (region.obstacles ?? []).map((r) => rectToPoly(region.cx, region.cz, r, region.yaw));
     const obstacles = region.useWorldObstacles ? [...worldObstacles, ...localObstacles] : localObstacles;
@@ -1153,14 +1199,15 @@ export function generateDecalPlacements(): DecalPlacement[] {
         if (!cornersInsideLocal(corners, region)) continue;
         if (region.avoidPaths && !clearOfPaths(corners, 0.05)) continue;
         if (obstacles.some((obs) => polygonsOverlap(corners, obs, 0.06))) continue;
-        if (placedGroundPolys.some((p) => polygonsOverlap(corners, p, minGap))) continue;
+        if (groundPolys.some((p) => polygonsOverlap(corners, p, minGap))) continue;
 
-        placedGroundPolys.push(corners);
+        groundPolys.push(corners);
         placedForItem++;
         result.push({
           zone: region.zone,
           kind: item.kind,
           orientation: 'ground',
+          space,
           x,
           y: region.surfaceY + GROUND_DECAL_LIFT,
           z,
@@ -1212,6 +1259,7 @@ export function generateDecalPlacements(): DecalPlacement[] {
           zone: region.zone,
           kind: item.kind,
           orientation: 'wall',
+          space: 'world',
           x: region.x + u * Math.cos(region.yaw),
           y,
           z: region.z - u * Math.sin(region.yaw),
@@ -1237,12 +1285,14 @@ export function getExpectedDecalCount(): number {
   for (const r of GROUND_REGIONS) total += sumItems(r.items);
   for (const r of buildPathRegions()) total += sumItems(r.items);
   for (const r of buildWallRegions()) total += sumItems(r.items);
+  total += sumItems(buildShopInteriorRegion().items);
   return total;
 }
 
 export interface DecalRegionBoundsInfo {
   id: string;
   orientation: 'ground' | 'wall';
+  space: 'world' | 'boat';
   zone: string;
   cx: number;
   cz: number;
@@ -1261,11 +1311,12 @@ export interface DecalRegionBoundsInfo {
 export function getDecalRegionBoundsInfo(): DecalRegionBoundsInfo[] {
   const worldObstacles = getGroundObstaclePolygons().map((o) => o.poly);
   const out: DecalRegionBoundsInfo[] = [];
-  for (const region of [...GROUND_REGIONS, ...buildPathRegions()]) {
+  for (const region of allGroundRegions()) {
     const local = (region.obstacles ?? []).map((r) => rectToPoly(region.cx, region.cz, r, region.yaw));
     out.push({
       id: region.id,
       orientation: 'ground',
+      space: region.space ?? 'world',
       zone: region.zone,
       cx: region.cx,
       cz: region.cz,
@@ -1282,6 +1333,7 @@ export function getDecalRegionBoundsInfo(): DecalRegionBoundsInfo[] {
     out.push({
       id: region.id,
       orientation: 'wall',
+      space: 'world',
       zone: region.zone,
       cx: region.x,
       cz: region.z,
