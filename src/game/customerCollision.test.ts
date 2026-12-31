@@ -101,7 +101,7 @@ test('a buyer keeps visible-character clearance beside a minimarket gondola shel
 
   moveWalker(manager, customer, -1, 0, grid, new Set(['boat_doors']));
 
-  assert.ok(customer.x >= 1.08 + 0.55 - 0.01, `Buyer clipped the shelf edge at x=${customer.x}`);
+  assert.ok(customer.x >= 1.08 + 0.7 - 0.01, `Buyer clipped the shelf edge at x=${customer.x}`);
   manager.customers.length = 0;
 });
 

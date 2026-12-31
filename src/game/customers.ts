@@ -125,7 +125,7 @@ const QUEUE_LOCAL: Array<[number, number]> = [
 ];
 
 const EMPTY_OPEN_DOORS = new Set<string>();
-const BOAT_CUSTOMER_COLLISION_RADIUS = 0.55;
+const BOAT_CUSTOMER_COLLISION_RADIUS = 0.7;
 
 export class CustomerManager {
   private readonly mat: MaterialPalette;
