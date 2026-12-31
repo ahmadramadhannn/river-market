@@ -11,6 +11,7 @@ import {
   type LodTier,
 } from '../../shared/lod';
 import { getCustomerArrivalIntervalSeconds, getMaxActiveCustomers } from '../../shared/rules';
+import { computeProductDemandWeight, evaluatePriceSentiment } from '../../shared/market';
 import { getVillageDemandPool } from '../../shared/villageVisit';
 import type { ActiveCustomerData, BoatStop, CustomerKind, ProductPricing, ProjectedCustomerOrder } from '../../shared/types';
 import { buildCustomerBoatLod } from './models/customerBoat';
@@ -127,6 +128,8 @@ export class CustomerManager {
   private spawnTimer = 2.0;
   private seq = 1;
   private pricing: Record<string, ProductPricing> = {};
+  private rainIntensity = 0;
+  private helperServeBonus = false;
   private readonly _projVec = new THREE.Vector3();
   private readonly _otherBoats: Array<{ x: number; z: number; radius: number }> = [];
   public lodSummary = { high: 0, med: 0, low: 0 };
@@ -147,10 +150,16 @@ export class CustomerManager {
     this.pricing = pricing;
   }
 
+  public setEnvironmentModifiers(rainIntensity: number, helperServeBonus: boolean): void {
+    this.rainIntensity = Math.max(0, Math.min(1, rainIntensity));
+    this.helperServeBonus = helperServeBonus;
+  }
+
   private pickOrderItems(
     kind: CustomerKind,
     reputation: number,
-    morningVisit: boolean
+    morningVisit: boolean,
+    day = 1
   ): Array<{ productId: string; quantity: number }> {
     const allowed = kind === 'boat' ? null : new Set(getVillageDemandPool(kind, morningVisit));
 
@@ -160,14 +169,20 @@ export class CustomerManager {
     });
     const pool = basePool.length > 0 ? basePool : PRODUCTS;
 
-    // Give discounted promo items extra weight in customer baskets
-    const weightedPool: typeof PRODUCTS = [];
-    for (const p of pool) {
-      weightedPool.push(p);
-      const promo = this.pricing[p.id]?.promoDiscountPct ?? 0;
-      if (promo >= 10) weightedPool.push(p);
-      if (promo >= 20) weightedPool.push(p);
-    }
+    // Weight orders by daily seasonal demand, rain weather, custom price sensitivity, and promos
+    const weights = pool.map((p) =>
+      computeProductDemandWeight(p, day, this.pricing, this.rainIntensity)
+    );
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+    const pickWeighted = () => {
+      let r = Math.random() * Math.max(0.001, totalWeight);
+      for (let i = 0; i < pool.length; i++) {
+        r -= weights[i];
+        if (r <= 0) return pool[i];
+      }
+      return pool[pool.length - 1];
+    };
 
     const itemCount =
       kind === 'village_kid'
@@ -176,8 +191,10 @@ export class CustomerManager {
 
     const chosen = new Set<string>();
     const items: Array<{ productId: string; quantity: number }> = [];
-    while (items.length < itemCount && chosen.size < pool.length) {
-      const p = weightedPool[Math.floor(Math.random() * weightedPool.length)];
+    let guard = 0;
+    while (items.length < itemCount && chosen.size < pool.length && guard < 24) {
+      guard++;
+      const p = pickWeighted();
       if (chosen.has(p.id)) continue;
       chosen.add(p.id);
       const qty = kind === 'village_kid' ? 1 : 1 + (Math.random() > 0.7 ? 1 : 0);
@@ -271,8 +288,20 @@ export class CustomerManager {
         : '#3a4a54';
     const boatColor = BOAT_COLORS[seqNum % BOAT_COLORS.length];
 
-    const items = this.pickOrderItems(kind, reputation, morningVisit);
-    const orderTag =
+    const items = this.pickOrderItems(kind, reputation, morningVisit, day);
+    let patienceMultSum = 0;
+    let hasSteal = false;
+    let hasPricey = false;
+    for (const item of items) {
+      const prod = PRODUCTS.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const sent = evaluatePriceSentiment(prod, this.pricing);
+      patienceMultSum += sent.patienceMultiplier;
+      if (sent.sentiment === 'steal') hasSteal = true;
+      if (sent.sentiment === 'pricey') hasPricey = true;
+    }
+    const avgPatienceMult = items.length > 0 ? patienceMultSum / items.length : 1;
+    const baseTag =
       kind === 'village_kid'
         ? 'School Breakfast'
         : kind === 'village_family'
@@ -280,8 +309,13 @@ export class CustomerManager {
           ? 'Morning Breakfast'
           : 'Family Dinner'
         : 'River Boat';
+    const orderTag = hasSteal
+      ? `${baseTag} · Promo Buzz`
+      : hasPricey
+      ? `${baseTag} · Pricey`
+      : baseTag;
 
-    const maxPatienceSeconds = kind === 'boat' ? 90 : 105;
+    const maxPatienceSeconds = Math.round((kind === 'boat' ? 90 : 105) * avgPatienceMult);
     const data: ActiveCustomerData = {
       id,
       name,
@@ -766,7 +800,8 @@ export class CustomerManager {
         }
         this.separateWalkers(c, i, dt, playerPos);
         if (!isClockPaused) {
-          c.data.patience = Math.max(0, c.data.patience - dt / c.data.maxPatienceSeconds);
+          const patienceDrainMult = this.helperServeBonus ? 0.65 : 1.0;
+          c.data.patience = Math.max(0, c.data.patience - (dt * patienceDrainMult) / c.data.maxPatienceSeconds);
           if (c.data.patience <= 0) {
             c.reaction = 'unhappy';
             c.reactionTimer = 1.1;

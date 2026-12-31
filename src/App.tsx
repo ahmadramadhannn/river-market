@@ -20,10 +20,13 @@ import {
   VILLAGE_VISIT_START_MINUTE,
 } from '../shared/calendar';
 import type { InteractionZone } from '../shared/collision';
+import { formatRupiah } from '../shared/rules';
+import { computeRestockSuggestions } from '../shared/market';
 import type {
   ActiveCustomerData,
   BoatStop,
   GraphicsQuality,
+  HelperDuty,
   RenderScale,
   PaymentMethod,
   PlayerPose,
@@ -32,6 +35,7 @@ import type {
   UpgradeTrack,
   VillageVisitSummary,
 } from '../shared/types';
+import { playPromoChime } from './game/audio';
 import { getWeatherState, type WeatherState } from '../shared/weather';
 import { savePoseKeepalive, useGameMutations, useGameState } from './api/client';
 import { HousePanel } from './components/HousePanel';
@@ -149,10 +153,45 @@ function RiverMarketShell() {
       renderScale: serverState.renderScale,
       boatStop: serverState.boatStop,
       engineTier: serverState.engineTier,
+      helperHired: serverState.helperHired,
+      helperDuty: serverState.helperDuty,
       batches: serverState.batches,
       pricing: serverState.pricing,
     });
   }, [serverState]);
+
+  // Shop helper auto-restock loop (uses real SQLite transfer endpoint every 14s when on 'restock' duty)
+  useEffect(() => {
+    if (!serverState || !serverState.helperHired || serverState.helperDuty !== 'restock') return;
+    if (mode !== 'playing' || panel !== null) return;
+    const id = window.setInterval(() => {
+      if (mutations.transfer.isPending) return;
+      const suggestions = computeRestockSuggestions(
+        serverState.batches,
+        serverState.day,
+        serverState.boatStop,
+        4
+      );
+      const pick = suggestions.find((s) => s.suggestedLoad > 0);
+      if (!pick) return;
+      mutations.transfer.mutate(
+        {
+          direction: 'load',
+          productId: pick.productId,
+          quantity: Math.min(2, pick.suggestedLoad),
+        },
+        {
+          onSuccess: () => {
+            showNotice(`Bu Dewi restocked ${Math.min(2, pick.suggestedLoad)}× ${pick.productName} onto the boat.`);
+          },
+          onError: () => {
+            // Silently ignore if cargo/cooler is currently full
+          },
+        }
+      );
+    }, 14_000);
+    return () => window.clearInterval(id);
+  }, [serverState, mode, panel, mutations.transfer]);
 
   // Show the village visit summary once per completed/missed visit
   useEffect(() => {
@@ -229,6 +268,8 @@ function RiverMarketShell() {
           renderScale: serverState.renderScale,
           boatStop: serverState.boatStop,
           engineTier: serverState.engineTier,
+          helperHired: serverState.helperHired,
+          helperDuty: serverState.helperDuty,
           batches: serverState.batches,
           pricing: serverState.pricing,
         });
@@ -302,6 +343,8 @@ function RiverMarketShell() {
       renderScale: serverState.renderScale,
       boatStop: serverState.boatStop,
       engineTier: serverState.engineTier,
+      helperHired: serverState.helperHired,
+      helperDuty: serverState.helperDuty,
       batches: serverState.batches,
       pricing: serverState.pricing,
     });
@@ -491,6 +534,19 @@ function RiverMarketShell() {
     await mutations.updatePricing.mutateAsync(payload);
   };
 
+  const handleClaimGoal = async (goalId: string) => {
+    const res = await mutations.claimGoal.mutateAsync(goalId);
+    playPromoChime();
+    showNotice(`Goal reward claimed! +${formatRupiah(res.rewardCash)} & +${res.rewardRep} rep.`);
+  };
+
+  const handleUpdateHelper = async (payload: { action: 'hire' | 'duty'; duty?: HelperDuty }) => {
+    await mutations.updateHelper.mutateAsync(payload);
+    if (payload.action === 'hire') {
+      showNotice('Bu Dewi joined your floating minimarket crew!');
+    }
+  };
+
   const handleServeCustomer = (customerId: string, happy: boolean, missingItems: number) => {
     engineRef.current?.resolveCustomer(customerId, happy);
     const servedCust = customers.find((c) => c.id === customerId);
@@ -602,6 +658,7 @@ function RiverMarketShell() {
           onToggleMarketOpen={() => {
             void handleToggleMarketOpen();
           }}
+          onClaimGoal={handleClaimGoal}
           marketToggleBusy={mutations.updateSettings.isPending}
           onToggleF3={() => setShowF3((prev) => !prev)}
           onTouchMove={(x, z) => engineRef.current?.setTouchMove(x, z)}
@@ -628,6 +685,7 @@ function RiverMarketShell() {
           onTransfer={handleTransfer}
           onWriteOff={handleWriteOff}
           onPurchaseUpgrade={handlePurchaseUpgrade}
+          onUpdateHelper={handleUpdateHelper}
         />
       )}
 

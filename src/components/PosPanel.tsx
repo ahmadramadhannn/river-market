@@ -8,6 +8,7 @@ import {
   getEffectiveUnitPrice,
   getProductStockCounts,
 } from '../../shared/rules';
+import { evaluatePriceSentiment } from '../../shared/market';
 import type {
   ActiveCustomerData,
   GameStateSnapshot,
@@ -15,7 +16,7 @@ import type {
   ProductCategory,
   SaleRecord,
 } from '../../shared/types';
-import { playCoinChime } from '../game/audio';
+import { playCoinChime, playPromoChime, playRegisterBeep } from '../game/audio';
 
 const PROMO_OPTIONS = [0, 5, 10, 15, 20, 30] as const;
 
@@ -146,7 +147,12 @@ export function PosPanel({
         paymentMethod,
         cashTendered: paymentMethod === 'cash' ? parsedTendered : undefined,
       });
-      playCoinChime();
+      const hasPromoSold = cartEntries.some(
+        (e) => (state.pricing[e.product.id]?.promoDiscountPct ?? 0) > 0
+      );
+      if (hasPromoSold) playPromoChime();
+      else if (paymentMethod === 'qris') playRegisterBeep();
+      else playCoinChime();
       setReceipt(sale);
 
       // Score active customer if one was matched
@@ -740,6 +746,22 @@ export function PosPanel({
                         <div className="text-base font-bold text-river-700">
                           {formatRupiah(effectivePrice)}
                         </div>
+                        {(() => {
+                          const sent = evaluatePriceSentiment(p, state.pricing);
+                          return (
+                            <div
+                              className={`text-[10px] font-bold ${
+                                sent.sentiment === 'steal'
+                                  ? 'text-river-700'
+                                  : sent.sentiment === 'pricey'
+                                  ? 'text-spice-600'
+                                  : 'text-teak-700'
+                              }`}
+                            >
+                              {sent.buzzLabel}
+                            </div>
+                          );
+                        })()}
                         <div className="text-[10px] text-teak-700">
                           {stockCounts[p.id]?.boat ?? 0} on boat
                         </div>

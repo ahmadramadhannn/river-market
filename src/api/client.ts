@@ -5,6 +5,7 @@ import type {
   CustomerKind,
   GameStateSnapshot,
   GraphicsQuality,
+  HelperDuty,
   PaymentMethod,
   PlayerPose,
   RenderScale,
@@ -152,6 +153,24 @@ export function useGameMutations() {
     onSuccess: setSnapshot,
   });
 
+  const claimGoal = useMutation({
+    mutationFn: (goalId: string) =>
+      apiRequest<{ snapshot: GameStateSnapshot; rewardCash: number; rewardRep: number }>('/goals/claim', {
+        method: 'POST',
+        body: JSON.stringify({ goalId }),
+      }),
+    onSuccess: (res) => setSnapshot(res.snapshot),
+  });
+
+  const updateHelper = useMutation({
+    mutationFn: (payload: { action: 'hire' | 'duty'; duty?: HelperDuty }) =>
+      apiRequest<GameStateSnapshot>('/helper', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: setSnapshot,
+  });
+
   const newGame = useMutation({
     mutationFn: () => apiRequest<GameStateSnapshot>('/new-game', { method: 'POST' }),
     onSuccess: setSnapshot,
@@ -170,6 +189,8 @@ export function useGameMutations() {
     resolveCustomer,
     purchaseUpgrade,
     updatePricing,
+    claimGoal,
+    updateHelper,
     newGame,
     setSnapshot,
   };

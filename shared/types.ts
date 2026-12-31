@@ -35,6 +35,46 @@ export type RenderScale = number; // Integer percentage 50..100 (e.g. 0.7 fracti
 
 export type UpgradeTrack = 'cargo' | 'cooler' | 'engine';
 
+export type HelperDuty = 'restock' | 'serve' | 'off';
+
+export interface SupplierMarketTrend {
+  supplierId: SupplierId;
+  multiplier: number;
+  tag: string;
+}
+
+export interface MarketForecast {
+  day: number;
+  seasonName: string;
+  headline: string;
+  demandMultipliers: Record<ProductCategory, number>;
+  suppliers: Record<SupplierId, SupplierMarketTrend>;
+}
+
+export interface GoalProgress {
+  id: string;
+  scope: 'daily' | 'weekly';
+  title: string;
+  description: string;
+  target: number;
+  progress: number;
+  rewardCash: number;
+  rewardRep: number;
+  unit: 'rp' | 'count';
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface RestockSuggestion {
+  productId: string;
+  productName: string;
+  currentBoat: number;
+  currentWarehouse: number;
+  suggestedLoad: number;
+  suggestedBuy: number;
+  reason: string;
+}
+
 export interface ProductPricing {
   productId: string;
   customPrice: number; // Whole Rupiah before promo
@@ -220,6 +260,10 @@ export interface GameStateSnapshot {
   currentSession: SessionId | null;
   boatStop: BoatStop;
   villageVisit: VillageVisitSummary | null;
+  helperHired: boolean;
+  helperDuty: HelperDuty;
+  market: MarketForecast;
+  goals: GoalProgress[];
 }
 
 export interface CustomerResolveResult {

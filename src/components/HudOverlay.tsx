@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Anchor,
   ClipboardList,
@@ -12,8 +12,10 @@ import {
   Package,
   Store,
   Sun,
+  Trophy,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   formatClock,
@@ -57,6 +59,7 @@ interface HudOverlayProps {
   onToggleMute: () => void;
   onToggleF3: () => void;
   onToggleMarketOpen: () => void;
+  onClaimGoal: (goalId: string) => Promise<void>;
   marketToggleBusy?: boolean;
   onTouchMove: (x: number, z: number) => void;
   notice: string | null;
@@ -81,10 +84,17 @@ export function HudOverlay({
   onToggleMute,
   onToggleF3,
   onToggleMarketOpen,
+  onClaimGoal,
   marketToggleBusy = false,
   onTouchMove,
   notice,
 }: HudOverlayProps) {
+  const [goalsOpen, setGoalsOpen] = useState(false);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const claimableGoals = useMemo(
+    () => state.goals.filter((g) => g.completed && !g.claimed).length,
+    [state.goals]
+  );
   const session = getCurrentSession(state.minuteOfDay);
   const scheduleOpen = getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
   const manualClosed = scheduleOpen && !state.shopOpen;
@@ -123,7 +133,7 @@ export function HudOverlay({
   }, [orderPreviews]);
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-5">
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-4 md:p-5">
       {/* Live 3D Quick-View Customer Order Previews */}
       {visiblePreviews.map((preview) => {
         const cust = preview.customer;
@@ -213,27 +223,38 @@ export function HudOverlay({
       })}
 
       {/* Top perimeter corners */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-2 sm:gap-4">
         {/* Top-left: Compact ledger readout + live FPS counter */}
-        <div className="flex flex-col items-start gap-2 pointer-events-none">
+        <div className="flex flex-col items-start gap-2 pointer-events-none min-w-0">
           <div
-            className="rounded-xl px-4 py-2.5 pointer-events-auto"
+            className="rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 pointer-events-auto max-w-[54vw] sm:max-w-none"
             style={{
               background: 'rgba(250, 247, 242, 0.9)',
               border: '1px solid rgba(89, 67, 49, 0.16)',
               boxShadow: '0 6px 20px rgba(27, 20, 14, 0.12)',
             }}
           >
-            <div className="flex items-baseline gap-2.5">
+            <div className="flex items-baseline gap-2 flex-wrap">
               <span
-                className="text-xl font-bold text-teak-950 tabular-nums leading-none"
+                className="text-base sm:text-xl font-bold text-teak-950 tabular-nums leading-none"
                 data-testid="hud-cash"
               >
                 {formatRupiah(state.cash)}
               </span>
-              <span className="text-xs font-medium text-teak-700 tabular-nums">
+              <span className="text-[11px] sm:text-xs font-medium text-teak-700 tabular-nums">
                 Rep {state.reputation}
               </span>
+            </div>
+            <div className="hidden sm:flex items-center gap-2 text-[11px] text-teak-700 mt-1">
+              <span className="font-semibold text-river-700">{state.market.seasonName}</span>
+              {state.helperHired && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="capitalize font-medium">
+                    Helper: {state.helperDuty}
+                  </span>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-2 text-xs text-teak-800 mt-1 tabular-nums">
               <span className="font-semibold">
@@ -418,11 +439,15 @@ export function HudOverlay({
                     <div>
                       LOD: H{stats.lodHigh} M{stats.lodMed ?? 0} L{stats.lodLow ?? 0} · Shelves:{' '}
                       {stats.shelfPropsVisible ? 'On' : 'Culled'}
+                      {stats.interiorVisible !== undefined && (
+                        <> · Interior: {stats.interiorVisible ? 'On' : 'Hidden'}</>
+                      )}
                     </div>
                   )}
                   {stats.bakedBatches !== undefined && (
                     <div>
-                      Baked: {stats.bakedSourceMeshes ?? 0} → {stats.bakedBatches} batches + shadows
+                      Baked: {stats.bakedSourceMeshes ?? 0} → {stats.bakedBatches} batches
+                      {stats.bakedZones !== undefined ? ` (${stats.bakedZones} zones)` : ''} + shadows
                     </div>
                   )}
                   <div>View: {viewMode === 'first' ? '1st' : '3rd'} · F4 Colliders</div>
@@ -433,7 +458,115 @@ export function HudOverlay({
         </div>
 
         {/* Top-right: Quick workspace buttons (always clickable, tabIndex -1) */}
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="flex items-center justify-end flex-wrap gap-1 sm:gap-1.5 pointer-events-auto max-w-[44vw] sm:max-w-none relative">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-goals-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setGoalsOpen((v) => !v);
+            }}
+            aria-label="Daily and Weekly Goals"
+            className="flex items-center gap-1 h-9 sm:h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              background: claimableGoals > 0 ? 'rgba(230, 245, 244, 0.96)' : 'rgba(250, 247, 242, 0.9)',
+              border:
+                claimableGoals > 0
+                  ? '1px solid rgba(27, 92, 88, 0.5)'
+                  : '1px solid rgba(89, 67, 49, 0.16)',
+            }}
+          >
+            <Trophy className="w-4 h-4 text-market-600" />
+            <span className="hidden md:inline">Goals</span>
+            {claimableGoals > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-river-700 text-paper-50 text-[10px] font-bold leading-none tabular-nums">
+                {claimableGoals}
+              </span>
+            )}
+          </button>
+
+          {goalsOpen && (
+            <div
+              data-testid="hud-goals-popover"
+              className="fixed sm:absolute right-2.5 sm:right-0 top-14 sm:top-12 w-[min(92vw,340px)] max-h-[70vh] overflow-y-auto rm-scroll rounded-2xl p-4 text-teak-950 z-30 space-y-3"
+              style={{
+                background: 'rgba(250, 247, 242, 0.98)',
+                border: '1px solid rgba(89, 67, 49, 0.2)',
+                boxShadow: '0 18px 42px rgba(27, 20, 14, 0.28)',
+              }}
+            >
+              <div className="flex items-center justify-between border-b border-rattan-200 pb-2">
+                <div>
+                  <h3 className="text-sm font-bold leading-tight">Shop Goals & Rewards</h3>
+                  <p className="text-[11px] text-teak-700">{state.market.seasonName} · {state.market.headline}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGoalsOpen(false)}
+                  aria-label="Close Goals"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-rattan-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {state.goals.map((g) => {
+                  const pct = Math.max(0, Math.min(100, Math.round((g.progress / Math.max(1, g.target)) * 100)));
+                  const progLabel =
+                    g.unit === 'rp'
+                      ? `${formatRupiah(g.progress)} / ${formatRupiah(g.target)}`
+                      : `${g.progress} / ${g.target}`;
+                  return (
+                    <div key={g.id} className="rounded-xl p-3 bg-white border border-rattan-200 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-river-700">
+                            {g.scope === 'weekly' ? 'Weekly' : 'Daily'}
+                          </div>
+                          <div className="text-xs font-bold leading-snug">{g.title}</div>
+                          <div className="text-[11px] text-teak-700">{g.description}</div>
+                        </div>
+                        <div className="text-right text-[10px] font-semibold text-market-600 tabular-nums shrink-0">
+                          <div>+{formatRupiah(g.rewardCash)}</div>
+                          <div>+{g.rewardRep} rep</div>
+                        </div>
+                      </div>
+                      <div className="h-1.5 bg-rattan-100 rounded-full overflow-hidden">
+                        <div className="h-full bg-river-600" style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="text-teak-700">{progLabel}</span>
+                        {g.claimed ? (
+                          <span className="text-river-700 font-bold">Claimed</span>
+                        ) : g.completed ? (
+                          <button
+                            type="button"
+                            disabled={claimingId === g.id}
+                            data-testid={`claim-goal-${g.id}`}
+                            onClick={async () => {
+                              setClaimingId(g.id);
+                              try {
+                                await onClaimGoal(g.id);
+                              } finally {
+                                setClaimingId(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-river-700 hover:bg-river-600 text-paper-50 font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {claimingId === g.id ? 'Claiming...' : 'Claim'}
+                          </button>
+                        ) : (
+                          <span className="text-teak-600">{pct}%</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <button
             type="button"
             tabIndex={-1}
@@ -442,7 +575,7 @@ export function HudOverlay({
               onOpenPanel('pos');
             }}
             aria-label="Open Boat POS"
-            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1 h-9 sm:h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{
               background: 'rgba(250, 247, 242, 0.9)',
               border: '1px solid rgba(89, 67, 49, 0.16)',

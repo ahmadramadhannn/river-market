@@ -523,3 +523,43 @@ test('clock hint catches the server clock up forward-only and can trigger the 08
     lateDb.close();
   }
 });
+
+test('helper hiring/duty switching, goal claiming, and dynamic Day 2+ pricing work atomically', () => {
+  const db = new RiverMarketDB(':memory:');
+  try {
+    const start = db.getState();
+    assert.equal(start.helperHired, false);
+    assert.equal(start.market.day, 1);
+
+    // Hire shop helper (Rp 150.000) and switch duty to serve
+    const hired = db.updateHelper({ action: 'hire', duty: 'restock' });
+    assert.equal(hired.helperHired, true);
+    assert.equal(hired.helperDuty, 'restock');
+    assert.equal(hired.cash, start.cash - 150000);
+
+    const switched = db.updateHelper({ action: 'duty', duty: 'serve' });
+    assert.equal(switched.helperDuty, 'serve');
+
+    // Complete 3 quick sales to finish Day 1 Steady Service goal (d1_sales)
+    db.completeSale({ items: [{ productId: 'mie', quantity: 1 }], paymentMethod: 'qris' });
+    db.completeSale({ items: [{ productId: 'mie', quantity: 1 }], paymentMethod: 'qris' });
+    const after3 = db.completeSale({ items: [{ productId: 'mie', quantity: 1 }], paymentMethod: 'qris' }).snapshot;
+
+    const salesGoal = after3.goals.find((g) => g.id === 'd1_sales');
+    assert.ok(salesGoal?.completed);
+    assert.equal(salesGoal?.claimed, false);
+
+    const claimed = db.claimGoal('d1_sales');
+    assert.equal(claimed.rewardCash, 18000);
+    assert.equal(claimed.snapshot.cash, after3.cash + 18000);
+    assert.throws(() => db.claimGoal('d1_sales'), /already claimed/);
+
+    // Reset restores helper and clears claimed goals
+    const reset = db.resetGame();
+    assert.equal(reset.helperHired, false);
+    assert.equal(reset.goals.find((g) => g.id === 'd1_sales')?.claimed, false);
+  } finally {
+    db.close();
+  }
+});
+

@@ -41,6 +41,8 @@ import {
 } from '../shared/rules';
 import { getNextUpgradeLevel, getUpgradeLevel, UPGRADE_TRACKS } from '../shared/upgrades';
 import { clampRenderScalePercent, normalizeRenderScale } from '../shared/renderScale';
+import { computeGoals, HELPER_HIRE_COST } from '../shared/goals';
+import { getMarketForecast } from '../shared/market';
 import {
   calculateVillageVisitReputationDelta,
   VILLAGE_VISIT_MISSED_REP_PENALTY,
@@ -52,6 +54,7 @@ import type {
   DailyReport,
   GameStateSnapshot,
   GraphicsQuality,
+  HelperDuty,
   LedgerEntry,
   PaymentMethod,
   PlaceId,
@@ -116,6 +119,8 @@ export class RiverMarketDB {
         area TEXT NOT NULL,
         boat_stop TEXT NOT NULL DEFAULT 'dock',
         shop_close_context TEXT NOT NULL DEFAULT '',
+        helper_hired INTEGER NOT NULL DEFAULT 0,
+        helper_duty TEXT NOT NULL DEFAULT 'restock',
         receipt_seq INTEGER NOT NULL
       );
 
@@ -195,6 +200,11 @@ export class RiverMarketDB {
         line_total INTEGER NOT NULL,
         allocations_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS claimed_goals (
+        goal_id TEXT PRIMARY KEY,
+        claimed_day INTEGER NOT NULL
+      );
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(game_state);').all() as Array<Record<string, unknown>>;
@@ -216,6 +226,12 @@ export class RiverMarketDB {
     }
     if (!colNames.has('shop_close_context')) {
       this.db.exec("ALTER TABLE game_state ADD COLUMN shop_close_context TEXT NOT NULL DEFAULT '';");
+    }
+    if (!colNames.has('helper_hired')) {
+      this.db.exec('ALTER TABLE game_state ADD COLUMN helper_hired INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!colNames.has('helper_duty')) {
+      this.db.exec("ALTER TABLE game_state ADD COLUMN helper_duty TEXT NOT NULL DEFAULT 'restock';");
     }
     const saleCols = this.db.prepare('PRAGMA table_info(sales);').all() as Array<Record<string, unknown>>;
     if (!new Set(saleCols.map((c) => String(c.name))).has('village_visit_id')) {
@@ -250,6 +266,7 @@ export class RiverMarketDB {
       this.db.exec('DELETE FROM ledger;');
       this.db.exec('DELETE FROM batches;');
       this.db.exec('DELETE FROM product_pricing;');
+      this.db.exec('DELETE FROM claimed_goals;');
       this.db.exec('DELETE FROM game_state;');
 
       // Spawn on the wooden dock facing the floating shop boat across the water edge
@@ -680,6 +697,13 @@ export class RiverMarketDB {
     const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
     const shopCloseContext = String(row.shop_close_context ?? '');
 
+    const villageVisit = this.getVillageVisitForDay(day);
+    const claimedRows = this.db.prepare('SELECT goal_id FROM claimed_goals').all() as Array<{ goal_id: string }>;
+    const claimedGoalIds = new Set(claimedRows.map((r) => String(r.goal_id)));
+    const helperDutyRaw = String(row.helper_duty ?? 'restock');
+    const helperDuty: HelperDuty =
+      helperDutyRaw === 'serve' || helperDutyRaw === 'off' ? helperDutyRaw : 'restock';
+
     return {
       day,
       minuteOfDay,
@@ -713,7 +737,18 @@ export class RiverMarketDB {
       shopCloseContext,
       currentSession: currentSession ? currentSession.id : null,
       boatStop,
-      villageVisit: this.getVillageVisitForDay(day),
+      villageVisit,
+      helperHired: Boolean(Number(row.helper_hired ?? 0)),
+      helperDuty,
+      market: getMarketForecast(day),
+      goals: computeGoals({
+        day,
+        todayReport,
+        pastReports,
+        sales: allSales,
+        villageVisit,
+        claimedGoalIds,
+      }),
     };
   }
 
@@ -835,7 +870,7 @@ export class RiverMarketDB {
       let totalCost = 0;
       const quotes = input.items.map((item) => {
         try {
-          return getPurchaseQuote(item.productId, input.supplierId, item.packs);
+          return getPurchaseQuote(item.productId, input.supplierId, item.packs, day);
         } catch (err) {
           throw new GameError((err as Error).message);
         }
@@ -1508,6 +1543,63 @@ export class RiverMarketDB {
         snapshot: this.getSnapshotInternal(),
         delta,
       };
+    });
+  }
+
+  public claimGoal(goalId: string): { snapshot: GameStateSnapshot; rewardCash: number; rewardRep: number } {
+    return this.withTransaction(() => {
+      const snap = this.getSnapshotInternal();
+      const goal = snap.goals.find((g) => g.id === goalId);
+      if (!goal) {
+        throw new GameError('Goal not found.');
+      }
+      if (!goal.completed) {
+        throw new GameError('This goal is not completed yet.');
+      }
+      if (goal.claimed) {
+        throw new GameError('Goal reward already claimed.');
+      }
+      this.db
+        .prepare('INSERT INTO claimed_goals (goal_id, claimed_day) VALUES (?, ?)')
+        .run(goal.id, snap.day);
+      const nextRep = clampReputation(snap.reputation + goal.rewardRep);
+      this.db
+        .prepare('UPDATE game_state SET cash = cash + ?, reputation = ? WHERE id = 1')
+        .run(goal.rewardCash, nextRep);
+      return {
+        snapshot: this.getSnapshotInternal(),
+        rewardCash: goal.rewardCash,
+        rewardRep: goal.rewardRep,
+      };
+    });
+  }
+
+  public updateHelper(input: { action: 'hire' | 'duty'; duty?: HelperDuty }): GameStateSnapshot {
+    return this.withTransaction(() => {
+      const row = this.getStateRow();
+      const hired = Boolean(Number(row.helper_hired ?? 0));
+      if (input.action === 'hire') {
+        if (hired) {
+          return this.getSnapshotInternal();
+        }
+        const cash = Number(row.cash);
+        if (cash < HELPER_HIRE_COST) {
+          throw new GameError(`Not enough cash. Hiring a shop helper costs Rp ${HELPER_HIRE_COST.toLocaleString('id-ID')}.`);
+        }
+        const duty: HelperDuty =
+          input.duty === 'serve' || input.duty === 'off' ? input.duty : 'restock';
+        this.db
+          .prepare('UPDATE game_state SET cash = cash - ?, helper_hired = 1, helper_duty = ? WHERE id = 1')
+          .run(HELPER_HIRE_COST, duty);
+        return this.getSnapshotInternal();
+      }
+      if (!hired) {
+        throw new GameError('Hire a shop helper first.');
+      }
+      const nextDuty: HelperDuty =
+        input.duty === 'serve' || input.duty === 'off' ? input.duty : 'restock';
+      this.db.prepare('UPDATE game_state SET helper_duty = ? WHERE id = 1').run(nextDuty);
+      return this.getSnapshotInternal();
     });
   }
 

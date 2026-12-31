@@ -87,7 +87,8 @@ export function computeExpiryDay(
 export function getPurchaseQuote(
   productId: string,
   supplierId: SupplierId,
-  packs: number
+  packs: number,
+  day?: number
 ): {
   product: ProductDef;
   units: number;
@@ -102,7 +103,10 @@ export function getPurchaseQuote(
   if (!offer) throw new Error(`${product.name} is not sold by ${supplierId}.`);
   const safePacks = assertPositiveInt(packs, 'packs');
   const units = safePacks * offer.packSize;
-  const unitCost = offer.price;
+  const unitCost =
+    day === undefined
+      ? offer.price
+      : Math.max(500, Math.round((offer.price * getDynamicSupplierMult(day, supplierId)) / 100) * 100);
   const totalCost = units * unitCost;
   return {
     product,
@@ -112,6 +116,18 @@ export function getPurchaseQuote(
     slotsNeeded: units * product.slots,
     needsCold: product.needsCold,
   };
+}
+
+function getDynamicSupplierMult(day: number, supplierId: SupplierId): number {
+  const safeDay = Math.max(1, Math.floor(day));
+  if (safeDay === 1) return 1.0;
+  const table: Record<SupplierId, number[]> = {
+    pasar: [1.05, 0.92, 1.08, 0.96, 1.1],
+    farmer: [0.9, 1.06, 0.94, 0.86, 1.04],
+    wholesaler: [0.96, 0.88, 0.95, 1.04, 0.92],
+  };
+  const idx = (safeDay - 2) % 5;
+  return table[supplierId][idx] ?? 1.0;
 }
 
 export function computeUsedSlots(

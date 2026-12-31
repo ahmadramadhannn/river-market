@@ -26,6 +26,7 @@ import type {
   ActiveCustomerData,
   BoatStop,
   GraphicsQuality,
+  HelperDuty,
   PlaceId,
   PlayerPose,
   ProductPricing,
@@ -42,12 +43,14 @@ import {
 } from '../../shared/weather';
 import {
   playBoatHornAndEngine,
+  playShopBell,
   playWaterSplash,
   playWoodClick,
   stopAmbience,
   unlockAudio,
   updateAmbience,
 } from './audio';
+import { createBoatWake, createRiverWildlife, type BoatWakeFx, type RiverWildlifeFx } from './ambientFx';
 import { CustomerManager } from './customers';
 import { disposeCachedHullMaterials } from './models/customerBoat';
 import {
@@ -81,8 +84,10 @@ export interface EngineStats {
   lodMed?: number;
   lodLow?: number;
   shelfPropsVisible?: boolean;
+  interiorVisible?: boolean;
   bakedSourceMeshes?: number;
   bakedBatches?: number;
+  bakedZones?: number;
 }
 
 export interface EngineCallbacks {
@@ -177,6 +182,11 @@ export class RiverMarketEngine {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly fog: THREE.Fog;
   private readonly weatherFx: ReturnType<typeof createWeatherFx>;
+  private readonly boatWake: BoatWakeFx;
+  private readonly riverWildlife: RiverWildlifeFx;
+  private readonly helperRig: RiggedCharacter;
+  private helperHired = false;
+  private helperDuty: HelperDuty = 'restock';
   private readonly colliderDebugGroup = new THREE.Group();
   private readonly callbacksRef: { current: EngineCallbacks };
 
@@ -363,6 +373,26 @@ export class RiverMarketEngine {
     // Dynamic tropical weather FX (drifting clouds, volumetric sun rays, rain streaks, river ripples)
     this.weatherFx = createWeatherFx(-0.35);
     this.scene.add(this.weatherFx.group);
+
+    // Animated boat wake & bow ripples + ambient tropical river wildlife
+    this.boatWake = createBoatWake(-0.35);
+    this.boatWake.mesh.position.z = this.boatZ;
+    this.scene.add(this.boatWake.mesh);
+    this.riverWildlife = createRiverWildlife(-0.35);
+    this.scene.add(this.riverWildlife.group);
+
+    // Hireable shop helper deckhand (visible inside the barge once hired)
+    this.helperRig = createRiggedCharacter({
+      skinColor: '#c99466',
+      shirtColor: '#2d6a6b',
+      pantsColor: '#3a4a54',
+      hatColor: '#e2c275',
+      hasCapingHat: false,
+      isVendor: true,
+    });
+    this.helperRig.root.visible = false;
+    this.helperRig.root.position.set(-2.0, 0.56, this.boatZ + 0.25);
+    this.scene.add(this.helperRig.root);
 
     // Single-draw-call InstancedMesh batch for ALL dynamic character & customer-boat planar shadows
     this.shadowBatch = createPlanarShadowBatch(32);
@@ -713,6 +743,8 @@ export class RiverMarketEngine {
     renderScale?: RenderScale;
     boatStop?: BoatStop;
     engineTier?: number;
+    helperHired?: boolean;
+    helperDuty?: HelperDuty;
     shopCloseContext?: string;
     batches?: StockBatch[];
     pricing?: Record<string, ProductPricing>;
@@ -720,6 +752,12 @@ export class RiverMarketEngine {
     this.day = data.day;
     if (data.shopCloseContext !== undefined) {
       this.shopCloseContext = data.shopCloseContext;
+    }
+    if (data.helperHired !== undefined) {
+      this.helperHired = data.helperHired;
+    }
+    if (data.helperDuty !== undefined) {
+      this.helperDuty = data.helperDuty;
     }
     const minuteDelta = Math.abs(data.minuteOfDay - this.minuteOfDay);
     this.minuteOfDay = data.minuteOfDay;
@@ -803,7 +841,7 @@ export class RiverMarketEngine {
     this.callbacksRef.current.onInteractionChange(null);
     this.customers.clearAll();
     this.callbacksRef.current.onCustomersChange([]);
-    playBoatHornAndEngine();
+    playBoatHornAndEngine(this.sailDuration);
   }
 
   public triggerTravelEffect(): void {
@@ -1142,6 +1180,7 @@ export class RiverMarketEngine {
         this.isSailing = false;
         this.world.setBoatVisualStop(this.boatStop);
         this.buildColliderDebugMesh();
+        playShopBell();
         this.customers.reseedForStop(
           this.boatStop,
           this.reputation,
@@ -1154,6 +1193,26 @@ export class RiverMarketEngine {
     }
     this.world.shopBoatGroup.position.set(0, floatY, this.boatZ);
     this.world.shopBoatGroup.rotation.set(sailPitch, 0, floatRoll + sailRoll);
+    // Update animated boat wake & bow ripples
+    const wakeSpeed = this.isSailing
+      ? Math.sin(Math.min(1, this.sailElapsed / Math.max(0.1, this.sailDuration)) * Math.PI)
+      : 0;
+    const wakeDir = this.boatTargetZ >= this.sailStartZ ? 1 : -1;
+    this.boatWake.mesh.position.z = this.boatZ;
+    this.boatWake.update(this.elapsed, wakeSpeed, wakeDir);
+    // Keep hired helper aboard & gently animated inside the shop barge
+    this.helperRig.root.visible = this.helperHired;
+    if (this.helperHired) {
+      const targetX = this.helperDuty === 'serve' ? 3.45 : -2.05;
+      const targetZ = this.helperDuty === 'serve' ? -2.0 : 0.25 + Math.sin(this.elapsed * 0.55) * 0.6;
+      this.helperRig.root.position.set(targetX, floatY + 0.89, this.boatZ + targetZ);
+      this.helperRig.root.rotation.y = this.helperDuty === 'serve' ? 0 : Math.sin(this.elapsed * 0.6) * 0.8;
+      this.helperRig.updateAnimation(
+        dt,
+        this.helperDuty === 'restock' ? 'walk' : 'idle',
+        this.helperDuty === 'restock' ? 0.6 : 0
+      );
+    }
 
     // Minimarket doors & window shutters follow effective market open (schedule or manual override).
     // While closed, doors stay shut except for two local cases: the shopkeeper stepping through
@@ -1507,6 +1566,11 @@ export class RiverMarketEngine {
       weatherAnchorZ,
       sunWarmth
     );
+    this.riverWildlife.update(this.elapsed, this.smoothNightGlow, this.smoothWeather.rainIntensity);
+    this.customers.setEnvironmentModifiers(
+      this.smoothWeather.rainIntensity,
+      this.helperHired && this.helperDuty === 'serve'
+    );
 
     // Sun direction vector for planar shadows
     const sunLen = Math.max(0.01, this.sunLight.position.length());
@@ -1724,6 +1788,7 @@ export class RiverMarketEngine {
       this.elapsed
     );
     // 2. Main scene pass
+    this.camera.updateMatrixWorld();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1749,6 +1814,9 @@ export class RiverMarketEngine {
       npc.shadow.dispose();
     }
     this.weatherFx.dispose();
+    this.boatWake.dispose();
+    this.riverWildlife.dispose();
+    this.helperRig.dispose();
     this.shadowBatch.dispose();
     this.water.dispose();
     this.world.dispose();

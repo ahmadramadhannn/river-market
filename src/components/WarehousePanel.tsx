@@ -8,8 +8,11 @@ import {
   getEffectiveUnitPrice,
   getProductStockCounts,
 } from '../../shared/rules';
-import type { GameStateSnapshot, UpgradeTrack } from '../../shared/types';
+import { HELPER_HIRE_COST } from '../../shared/goals';
+import { computeRestockSuggestions } from '../../shared/market';
+import type { GameStateSnapshot, HelperDuty, UpgradeTrack } from '../../shared/types';
 import { getNextUpgradeLevel, getUpgradeLevel, UPGRADE_TRACKS } from '../../shared/upgrades';
+import { playUpgradeFanfare } from '../game/audio';
 
 interface WarehousePanelProps {
   state: GameStateSnapshot;
@@ -17,6 +20,7 @@ interface WarehousePanelProps {
   onTransfer: (payload: { direction: 'load' | 'unload'; productId: string; quantity: number }) => Promise<void>;
   onWriteOff: (payload: { batchId: number; quantity: number; reason: string }) => Promise<void>;
   onPurchaseUpgrade: (track: UpgradeTrack) => Promise<void>;
+  onUpdateHelper: (payload: { action: 'hire' | 'duty'; duty?: HelperDuty }) => Promise<void>;
 }
 
 export function WarehousePanel({
@@ -25,6 +29,7 @@ export function WarehousePanel({
   onTransfer,
   onWriteOff,
   onPurchaseUpgrade,
+  onUpdateHelper,
 }: WarehousePanelProps) {
   const [tab, setTab] = useState<'stock' | 'upgrades' | 'batches' | 'ledger'>('stock');
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +43,10 @@ export function WarehousePanel({
   const boatRegularUsed = computeUsedSlots(state.batches, 'boat', false);
   const boatCoolerUsed = computeUsedSlots(state.batches, 'boat', true);
   const whFreezerUsed = computeUsedSlots(state.batches, 'warehouse', true);
+  const restockSuggestions = useMemo(
+    () => computeRestockSuggestions(state.batches, state.day, state.boatStop, 6),
+    [state.batches, state.day, state.boatStop]
+  );
 
   const handleTransfer = async (direction: 'load' | 'unload', productId: string, quantity: number) => {
     setBusy(true);
@@ -58,7 +67,25 @@ export function WarehousePanel({
     setSuccessMsg(null);
     try {
       await onPurchaseUpgrade(track);
+      playUpgradeFanfare();
       setSuccessMsg(`${UPGRADE_TRACKS[track].title} upgraded!`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHelper = async (payload: { action: 'hire' | 'duty'; duty?: HelperDuty }) => {
+    setBusy(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      await onUpdateHelper(payload);
+      if (payload.action === 'hire') {
+        playUpgradeFanfare();
+        setSuccessMsg('Shop helper Bu Dewi hired! She is now aboard your minimarket.');
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -134,7 +161,7 @@ export function WarehousePanel({
                   {t === 'stock'
                     ? 'Stock & Load'
                     : t === 'upgrades'
-                    ? 'Boat Upgrades'
+                    ? 'Upgrades & Crew'
                     : t === 'batches'
                     ? `Batches (${state.batches.length})`
                     : `Ledger (${state.ledger.length})`}
@@ -165,6 +192,33 @@ export function WarehousePanel({
 
         <div className="flex-1 overflow-y-auto p-6 rm-scroll">
           {tab === 'stock' && (
+            <div className="space-y-4">
+              {restockSuggestions.length > 0 && (
+                <div className="rounded-xl p-3.5 bg-river-100/45 border border-river-600/25 flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-river-700">
+                      Quick Restock Suggestions · {state.market.seasonName}
+                    </div>
+                    <span className="text-[11px] text-teak-700">
+                      {state.market.headline}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {restockSuggestions.map((s) => (
+                      <button
+                        key={s.productId}
+                        type="button"
+                        disabled={busy || s.suggestedLoad <= 0}
+                        onClick={() => handleTransfer('load', s.productId, Math.max(1, s.suggestedLoad))}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-rattan-200 hover:border-river-600 disabled:opacity-55 text-[11px] font-semibold text-teak-950 cursor-pointer tabular-nums"
+                      >
+                        {s.suggestedLoad > 0 ? `Load ${s.suggestedLoad}× ${s.productName}` : `Buy ${s.productName}`}
+                        <span className="text-river-700"> · {s.reason}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="text-left text-xs text-teak-700 border-b border-rattan-200">
@@ -235,6 +289,7 @@ export function WarehousePanel({
                 })}
               </tbody>
             </table>
+            </div>
           )}
 
           {tab === 'upgrades' && (
@@ -328,6 +383,55 @@ export function WarehousePanel({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Hireable Shop Helper Deckhand */}
+              <div className="rounded-xl p-5 bg-white border border-rattan-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-bold text-river-700 uppercase tracking-wide">
+                    Shop Crew · Minimarket Helper
+                  </div>
+                  <h3 className="text-lg font-bold mt-0.5" style={{ fontFamily: 'var(--font-display)' }}>
+                    Bu Dewi (Deckhand & Assistant)
+                  </h3>
+                  <p className="text-xs text-teak-700 mt-1 max-w-xl">
+                    Keep your floating shop running smoothly during busy rushes. Set her to <strong>Restock</strong> to automatically load low boat shelves from your warehouse, or <strong>Serve</strong> to calm waiting shoppers (-35% patience drain).
+                  </p>
+                </div>
+                {state.helperHired ? (
+                  <div className="flex flex-col sm:items-end gap-2 shrink-0">
+                    <span className="text-xs font-bold text-river-700">Aboard & Active</span>
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-rattan-100">
+                      {(['restock', 'serve', 'off'] as const).map((duty) => (
+                        <button
+                          key={duty}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleHelper({ action: 'duty', duty })}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-md capitalize cursor-pointer ${
+                            state.helperDuty === duty
+                              ? 'bg-river-700 text-paper-50'
+                              : 'text-teak-800 hover:bg-rattan-200'
+                          }`}
+                        >
+                          {duty}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="hire-helper-btn"
+                    disabled={busy || state.cash < HELPER_HIRE_COST}
+                    onClick={() => handleHelper({ action: 'hire', duty: 'restock' })}
+                    className="shrink-0 px-5 py-2.5 rounded-xl text-sm font-semibold text-paper-50 bg-river-700 hover:bg-river-600 disabled:opacity-45 cursor-pointer tabular-nums"
+                  >
+                    {state.cash >= HELPER_HIRE_COST
+                      ? `Hire Helper (${formatRupiah(HELPER_HIRE_COST)})`
+                      : `Need ${formatRupiah(HELPER_HIRE_COST)}`}
+                  </button>
+                )}
               </div>
             </div>
           )}

@@ -8,6 +8,10 @@ import {
   getEffectiveUnitPrice,
   getPurchaseQuote,
 } from '../../shared/rules';
+import {
+  computeRestockSuggestions,
+  getSupplierOfferPrice,
+} from '../../shared/market';
 import type { GameStateSnapshot, SupplierId } from '../../shared/types';
 import { getUpgradeLevel } from '../../shared/upgrades';
 import { playCoinChime } from '../game/audio';
@@ -41,6 +45,11 @@ export function SupplierPanel({
     return PRODUCTS.filter((p) => Boolean(p.suppliers[selectedSupplier]));
   }, [selectedSupplier]);
 
+  const restockSuggestions = useMemo(
+    () => computeRestockSuggestions(state.batches, state.day, state.boatStop, 6),
+    [state.batches, state.day, state.boatStop]
+  );
+
   const orderSummary = useMemo(() => {
     if (!selectedSupplier) return { lines: [], total: 0, freezerAdded: 0 };
     const lines: Array<ReturnType<typeof getPurchaseQuote> & { packs: number }> = [];
@@ -48,13 +57,13 @@ export function SupplierPanel({
     let freezerAdded = 0;
     for (const [productId, packs] of Object.entries(packsCart)) {
       if (packs <= 0) continue;
-      const q = getPurchaseQuote(productId, selectedSupplier, packs);
+      const q = getPurchaseQuote(productId, selectedSupplier, packs, state.day);
       lines.push({ ...q, packs });
       total += q.totalCost;
       if (q.needsCold) freezerAdded += q.slotsNeeded;
     }
     return { lines, total, freezerAdded };
-  }, [selectedSupplier, packsCart]);
+  }, [selectedSupplier, packsCart, state.day]);
 
   const handleTravel = async (supplierId: SupplierId) => {
     setBusy(true);
@@ -161,6 +170,9 @@ export function SupplierPanel({
           <div className="flex-1 p-6 grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch overflow-y-auto rm-scroll">
             {SUPPLIER_LIST.map((sup) => {
               const effTripMinutes = Math.max(5, Math.round(sup.tripMinutes * speedMultiplier));
+              const trend = state.market.suppliers[sup.id];
+              const isDiscount = trend.multiplier < 0.99;
+              const isHigh = trend.multiplier > 1.01;
               return (
                 <div
                   key={sup.id}
@@ -171,9 +183,22 @@ export function SupplierPanel({
                       <span>{sup.subtitle}</span>
                       <span className="tabular-nums">{effTripMinutes} min trip</span>
                     </div>
-                    <h3 className="text-lg font-bold mb-2" style={{ fontFamily: 'var(--font-display)' }}>
-                      {sup.name}
-                    </h3>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <h3 className="text-lg font-bold" style={{ fontFamily: 'var(--font-display)' }}>
+                        {sup.name}
+                      </h3>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md tabular-nums ${
+                          isDiscount
+                            ? 'bg-river-100 text-river-700'
+                            : isHigh
+                            ? 'bg-rattan-100 text-spice-600'
+                            : 'bg-rattan-100 text-teak-700'
+                        }`}
+                      >
+                        {trend.tag}
+                      </span>
+                    </div>
                     <p className="text-sm text-teak-800 leading-relaxed">{sup.description}</p>
                   </div>
                   <button
@@ -191,13 +216,37 @@ export function SupplierPanel({
           </div>
         ) : (
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
-            <div className="lg:col-span-8 overflow-y-auto p-5 border-r border-rattan-200 rm-scroll">
+            <div className="lg:col-span-8 overflow-y-auto p-5 border-r border-rattan-200 rm-scroll space-y-4">
+              {restockSuggestions.some((s) =>
+                supplierProducts.some((p) => p.id === s.productId)
+              ) && (
+                <div className="rounded-xl p-3 bg-river-100/45 border border-river-600/25">
+                  <div className="text-xs font-bold text-river-700 mb-2">
+                    Quick Restock Suggestions ({state.market.seasonName})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {restockSuggestions
+                      .filter((s) => supplierProducts.some((p) => p.id === s.productId))
+                      .map((s) => (
+                        <button
+                          key={s.productId}
+                          type="button"
+                          onClick={() => adjustPack(s.productId, 1)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-rattan-200 hover:border-river-600 text-[11px] font-semibold text-teak-950 cursor-pointer tabular-nums"
+                        >
+                          + {s.productName} <span className="text-river-700">({s.reason})</span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {supplierProducts.map((p) => {
                   const offer = p.suppliers[selectedSupplier]!;
                   const packs = packsCart[p.id] ?? 0;
                   const expDay = computeExpiryDay(p, state.day, selectedSupplier);
-                  const packPrice = offer.price * offer.packSize;
+                  const dynOffer = getSupplierOfferPrice(p, selectedSupplier, state.day);
+                  const packPrice = dynOffer.price * offer.packSize;
                   const { effectivePrice } = getEffectiveUnitPrice(p, state.pricing);
                   return (
                     <div
@@ -216,7 +265,13 @@ export function SupplierPanel({
                           </span>
                         </div>
                         <div className="text-xs text-teak-700 mt-1 tabular-nums">
-                          {formatRupiah(offer.price)}/{p.unit} · Sell {formatRupiah(effectivePrice)} ·{' '}
+                          {formatRupiah(dynOffer.price)}/{p.unit}
+                          {dynOffer.pctDelta !== 0 && (
+                            <span className={dynOffer.pctDelta < 0 ? ' text-river-700 font-bold' : ' text-spice-600 font-bold'}>
+                              {' '}({dynOffer.pctDelta > 0 ? `+${dynOffer.pctDelta}%` : `${dynOffer.pctDelta}%`})
+                            </span>
+                          )}
+                          {' '}· Sell {formatRupiah(effectivePrice)} ·{' '}
                           {expDay === null ? 'Non-perishable' : `Exp Day ${expDay}`}
                         </div>
                       </div>

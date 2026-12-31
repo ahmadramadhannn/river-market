@@ -5,6 +5,7 @@ import type {
   ClockHint,
   CustomerKind,
   GraphicsQuality,
+  HelperDuty,
   PaymentMethod,
   PlayerPose,
   RenderScale,
@@ -144,6 +145,23 @@ export function createApiApp(db: RiverMarketDB) {
       clock?: ClockHint;
     };
     return c.json(db.resolveCustomer(body));
+  });
+
+  api.post('/goals/claim', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { goalId?: string };
+    if (!body.goalId) {
+      return c.json({ error: 'Missing goalId.' }, 400);
+    }
+    return c.json(db.claimGoal(body.goalId));
+  });
+
+  api.post('/helper', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      action?: 'hire' | 'duty';
+      duty?: HelperDuty;
+    };
+    const action = body.action === 'hire' ? 'hire' : 'duty';
+    return c.json(db.updateHelper({ action, duty: body.duty }));
   });
 
   return api;

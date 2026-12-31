@@ -620,10 +620,11 @@ export function playWaterSplash(): void {
   osc.stop(now + 0.15);
 }
 
-export function playBoatHornAndEngine(): void {
+export function playBoatHornAndEngine(durationSec = 1.8): void {
   const ctx = getCtx();
   if (!ctx) return;
   const now = ctx.currentTime;
+  const clampedDur = Math.max(0.9, Math.min(3.0, durationSec));
 
   // Friendly two-note brass riverboat whistle/horn
   const hornFreqs = [293.66, 369.99];
@@ -646,22 +647,103 @@ export function playBoatHornAndEngine(): void {
     osc.stop(t0 + 0.38);
   });
 
-  // Soft wooden barge outboard motor rumble during the crossing
+  // Soft wooden barge outboard motor rumble synced to crossing duration
   const motor = ctx.createOscillator();
   const motorFilter = ctx.createBiquadFilter();
   const motorGain = ctx.createGain();
   motor.type = 'sawtooth';
   motor.frequency.setValueAtTime(54, now);
-  motor.frequency.linearRampToValueAtTime(68, now + 0.55);
-  motor.frequency.linearRampToValueAtTime(48, now + 1.7);
+  motor.frequency.linearRampToValueAtTime(72, now + clampedDur * 0.35);
+  motor.frequency.linearRampToValueAtTime(46, now + clampedDur);
   motorFilter.type = 'lowpass';
-  motorFilter.frequency.setValueAtTime(160, now);
+  motorFilter.frequency.setValueAtTime(175, now);
   motorGain.gain.setValueAtTime(0.0001, now);
-  motorGain.gain.exponentialRampToValueAtTime(0.032, now + 0.25);
-  motorGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.75);
+  motorGain.gain.exponentialRampToValueAtTime(0.036, now + 0.2);
+  motorGain.gain.exponentialRampToValueAtTime(0.0001, now + clampedDur);
   motor.connect(motorFilter);
   motorFilter.connect(motorGain);
   motorGain.connect(ctx.destination);
   motor.start(now);
-  motor.stop(now + 1.8);
+  motor.stop(now + clampedDur + 0.05);
 }
+
+export function playShopBell(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const partials = [1046.5, 2093, 3136];
+  partials.forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    const amp = i === 0 ? 0.05 : i === 1 ? 0.025 : 0.012;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(amp, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55 - i * 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  });
+}
+
+export function playRegisterBeep(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(1560, now);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.04, now + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.13);
+}
+
+export function playPromoChime(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const notes = [659.25, 830.61, 987.77, 1318.51];
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * 0.065;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.048, t0 + 0.016);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.36);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.4);
+  });
+}
+
+export function playUpgradeFanfare(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const chord = [523.25, 659.25, 783.99, 1046.5];
+  chord.forEach((freq, idx) => {
+    const t0 = now + idx * 0.055;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.05, t0 + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.62);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.66);
+  });
+}
+
