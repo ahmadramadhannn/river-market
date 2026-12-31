@@ -70,6 +70,8 @@ export interface SimCustomer {
   bobPhase: number;
   radius: number;
   boatZAnchor: number;
+  // Stuck-recovery tracking when navigating around interior racks/crowds
+  stuckTimer?: number;
   // True for outside shoppers turned away at closing time (never entered the barge)
   turnedAway?: boolean;
 }
@@ -104,28 +106,119 @@ const LAND_QUEUE_SPOTS: Array<[number, number]> = [
   [1.0, 22.15],
 ];
 
-// Spacious interior browsing spots relative to boatZ
-const BROWSE_LOCAL: Array<[number, number]> = [
-  [-4.15, 0.8],  // West produce display
-  [-4.15, -1.0], // NW produce/aisle
-  [-1.05, 0.6],  // Grand center aisle south
-  [-1.05, -1.2], // Grand center aisle north
-  [1.95, 1.3],   // East gondola aisle
-  [3.95, 0.95],  // Drinks chiller & ice cream freezer
+// Spacious interior browsing spots relative to boatZ (all reachable with 0.7m clearance)
+export const BROWSE_LOCAL: Array<[number, number]> = [
+  [-1.05, 0.95],  // Center aisle south (facing gondolas 1 & 2)
+  [-1.05, -1.05], // Center aisle north (facing gondolas 1 & 2)
+  [2.15, 0.95],   // East gondola aisle (facing gondola 2)
+  [3.85, 0.95],   // Drinks chiller & ice cream freezer
+  [2.85, 1.48],   // East display area
+  [-1.05, -0.05], // Center aisle mid
 ];
 
 // 6 spaced interior checkout queue positions in front of POS counter (relative to boatZ)
-const QUEUE_LOCAL: Array<[number, number]> = [
-  [2.85, -0.25],
-  [4.05, -0.25],
-  [2.35, 0.65],
-  [3.55, 0.65],
-  [4.15, 1.55],
-  [2.45, 1.55],
+// Every spot keeps >= 0.20m extra clearance beyond BOAT_CUSTOMER_COLLISION_RADIUS from fixtures & walls
+export const QUEUE_LOCAL: Array<[number, number]> = [
+  [2.55, 0.02],
+  [3.85, 0.02],
+  [2.15, 0.78],
+  [3.45, 0.78],
+  [2.35, 1.62],
+  [3.75, 1.62],
 ];
 
 const EMPTY_OPEN_DOORS = new Set<string>();
 const BOAT_CUSTOMER_COLLISION_RADIUS = 0.7;
+const SHOP_SOUTH_PASS_LOCAL_Z = 1.785;
+const SHOP_CENTER_AISLE_LOCAL_X = -1.05;
+const SHOP_EAST_AISLE_LOCAL_X = 2.15;
+
+/**
+ * Computes rack-safe waypoints inside the minimarket barge for a 0.7m-radius shopper.
+ * Prevents straight-line routes from cutting into gondolas, checkout counter, chiller, or walls.
+ */
+export function planShopInteriorRoute(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  boatZ: number
+): Array<[number, number]> {
+  const flx = fromX;
+  const flz = fromZ - boatZ;
+  const tlx = toX;
+  const tlz = toZ - boatZ;
+
+  const isEast = (lx: number) => lx > 1.45;
+  const isCenter = (lx: number) => lx < 0.0;
+  const inAisleDepth = (lz: number) => lz < 1.66;
+
+  const pts: Array<[number, number]> = [];
+  const pushUnique = (wx: number, wz: number) => {
+    const prev = pts.length > 0 ? pts[pts.length - 1] : [fromX, fromZ];
+    if (Math.hypot(wx - prev[0], wz - prev[1]) > 0.14) {
+      pts.push([wx, wz]);
+    }
+  };
+
+  const crossHorizontally =
+    (isCenter(flx) && isEast(tlx)) ||
+    (isEast(flx) && isCenter(tlx)) ||
+    (flx <= 1.45 && flx >= 0.0 && isEast(tlx) && inAisleDepth(tlz)) ||
+    (tlx <= 1.45 && tlx >= 0.0 && isEast(flx) && inAisleDepth(flz));
+
+  const leavesOrEntersWestDoor =
+    (flz > 2.2 && (isEast(tlx) || (tlx < -0.5 && inAisleDepth(tlz)))) ||
+    (tlz > 2.2 && (isEast(flx) || (flx < -0.5 && inAisleDepth(flz))));
+
+  if (crossHorizontally || leavesOrEntersWestDoor) {
+    // Exit current aisle straight down to the clear south cross-corridor
+    if (isEast(flx) && inAisleDepth(flz)) {
+      pushUnique(SHOP_EAST_AISLE_LOCAL_X, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+    } else if (isCenter(flx) && inAisleDepth(flz)) {
+      pushUnique(SHOP_CENTER_AISLE_LOCAL_X, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+    } else if (flz > 2.2) {
+      pushUnique(0, boatZ + 2.75);
+      pushUnique(0, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+    }
+
+    // Travel cleanly along the south cross-corridor past boat_gondola_2
+    if (isEast(tlx) && inAisleDepth(tlz)) {
+      pushUnique(SHOP_EAST_AISLE_LOCAL_X, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+    } else if (isCenter(tlx) && inAisleDepth(tlz)) {
+      pushUnique(SHOP_CENTER_AISLE_LOCAL_X, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+    } else if (tlz > 2.2) {
+      pushUnique(0, boatZ + SHOP_SOUTH_PASS_LOCAL_Z);
+      pushUnique(0, boatZ + 2.75);
+    }
+  }
+
+  pushUnique(toX, toZ);
+  return pts;
+}
+
+function appendChainedShopRoute(
+  stops: ReadonlyArray<[number, number]>,
+  startX: number,
+  startZ: number,
+  boatZ: number
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let cx = startX;
+  let cz = startZ;
+  for (const [tx, tz] of stops) {
+    const leg = planShopInteriorRoute(cx, cz, tx, tz, boatZ);
+    for (const wp of leg) {
+      const prev = out.length > 0 ? out[out.length - 1] : null;
+      if (!prev || Math.hypot(wp[0] - prev[0], wp[1] - prev[1]) > 0.12) {
+        out.push(wp);
+      }
+    }
+    cx = tx;
+    cz = tz;
+  }
+  return out;
+}
 
 export class CustomerManager {
   private readonly mat: MaterialPalette;
@@ -403,7 +496,7 @@ export class CustomerManager {
         yaw: Math.PI,
         walkSpeed: 0,
         inBoat: false,
-        waypoints: slotIndex < 2 ? [] : [browseB, queueSpot],
+        waypoints: slotIndex < 2 ? [] : appendChainedShopRoute([browseB, queueSpot], startSpot[0], startSpot[1], boatZ),
         browsePause: slotIndex < 2 ? 0 : 1.4 + slotIndex * 0.35,
         state: slotIndex < 2 ? 'waiting' : 'browsing',
         reaction: slotIndex < 2 ? 'wave' : 'idle',
@@ -487,10 +580,7 @@ export class CustomerManager {
         waypoints: [
           [berthX * 0.45, boatZ + 3.2], // onto south boarding deck
           [0, boatZ + 3.0],             // center wide river doorway
-          [0, boatZ + 1.6],             // step inside minimarket
-          browseA,
-          browseB,
-          queueSpot,
+          ...appendChainedShopRoute([browseA, browseB, queueSpot], 0, boatZ + 3.0, boatZ),
         ],
         browsePause: 0,
         state: 'arriving',
@@ -553,8 +643,8 @@ export class CustomerManager {
     const bz = c.boatZAnchor;
     if (c.kind === 'boat') {
       return [
-        [0, bz + 1.6],
-        [0, bz + 3.0],
+        ...planShopInteriorRoute(c.x, c.z, 0, bz + 3.0, bz),
+        [0, bz + 3.22],
         [c.boatX * 0.55, bz + 3.3],
         [c.boatX, bz + 3.55],
       ];
@@ -772,13 +862,18 @@ export class CustomerManager {
       } else if (c.state === 'walking_in' || c.state === 'browsing') {
         if (c.browsePause > 0) {
           c.browsePause -= dt;
+          c.stuckTimer = 0;
           c.reaction = 'idle';
         } else if (c.waypoints.length > 0) {
           const [tx, tz] = c.waypoints[0];
           const dx = tx - c.x;
           const dz = tz - c.z;
           const dist = Math.hypot(dx, dz);
-          if (dist > 0.18) {
+          const isFinal = c.waypoints.length === 1;
+          const reachRadius = isFinal ? 0.18 : 0.24;
+          if (dist > reachRadius) {
+            const prevX = c.x;
+            const prevZ = c.z;
             targetWalkSpeed = c.kind === 'village_kid' ? 1.85 : 1.65;
             c.walkSpeed = dampValue(c.walkSpeed, targetWalkSpeed, 8.5, dt);
             const step = Math.min(dist, c.walkSpeed * dt);
@@ -786,11 +881,28 @@ export class CustomerManager {
             c.yaw = Math.atan2(dx, dz);
             c.reaction = 'walk';
             this.separateWalkers(c, i, dt, playerPos, collisionGrid, openDoorIds);
+
+            if (c.kind === 'boat') {
+              if (Math.hypot(c.x - prevX, c.z - prevZ) < Math.max(0.004, step * 0.12)) {
+                c.stuckTimer = (c.stuckTimer ?? 0) + dt;
+                if (c.stuckTimer > 0.6) {
+                  const dest = c.waypoints[c.waypoints.length - 1];
+                  c.waypoints = planShopInteriorRoute(c.x, c.z, dest[0], dest[1], c.boatZAnchor);
+                  c.stuckTimer = 0;
+                }
+              } else {
+                c.stuckTimer = 0;
+              }
+            }
           } else {
+            c.stuckTimer = 0;
             c.waypoints.shift();
             if (c.waypoints.length > 0) {
-              const isInside = c.kind === 'boat' && tz < c.boatZAnchor + 2.2;
-              if (isInside && c.waypoints.length <= 2) {
+              const bz = c.boatZAnchor;
+              const isBrowseStop =
+                c.kind === 'boat' &&
+                BROWSE_LOCAL.some(([bx, bzOff]) => Math.hypot(tx - bx, tz - (bz + bzOff)) < 0.22);
+              if (isBrowseStop) {
                 c.state = 'browsing';
                 c.browsePause = 1.9 + Math.random() * 1.4;
               }
@@ -822,12 +934,16 @@ export class CustomerManager {
       } else if (c.state === 'walking_out') {
         if (c.reactionTimer > 0) {
           c.reactionTimer -= dt;
+          c.stuckTimer = 0;
         } else if (c.waypoints.length > 0) {
           const [tx, tz] = c.waypoints[0];
           const dx = tx - c.x;
           const dz = tz - c.z;
           const dist = Math.hypot(dx, dz);
-          if (dist > 0.2) {
+          const isFinal = c.waypoints.length === 1;
+          if (dist > (isFinal ? 0.2 : 0.24)) {
+            const prevX = c.x;
+            const prevZ = c.z;
             targetWalkSpeed = c.kind === 'village_kid' ? 2.0 : 1.85;
             c.walkSpeed = dampValue(c.walkSpeed, targetWalkSpeed, 8.5, dt);
             const step = Math.min(dist, c.walkSpeed * dt);
@@ -835,7 +951,20 @@ export class CustomerManager {
             c.yaw = Math.atan2(dx, dz);
             c.reaction = 'walk';
             this.separateWalkers(c, i, dt, playerPos, collisionGrid, openDoorIds);
+
+            if (c.kind === 'boat') {
+              if (Math.hypot(c.x - prevX, c.z - prevZ) < Math.max(0.004, step * 0.12)) {
+                c.stuckTimer = (c.stuckTimer ?? 0) + dt;
+                if (c.stuckTimer > 0.6) {
+                  c.waypoints = this.buildExitWaypoints(c);
+                  c.stuckTimer = 0;
+                }
+              } else {
+                c.stuckTimer = 0;
+              }
+            }
           } else {
+            c.stuckTimer = 0;
             c.waypoints.shift();
           }
         } else if (c.kind === 'boat') {
@@ -991,6 +1120,29 @@ export class CustomerManager {
       c.z += dz;
       return;
     }
+    // The exterior south boarding deck between the shop wall (2.9) and river edge/bollards (3.52–3.72)
+    // is narrower than 2 * BOAT_CUSTOMER_COLLISION_RADIUS. When outside the walls and doors are open
+    // (or heading out), let shoppers traverse the planks along the deck without pinching on wall ends.
+    const bz = c.boatZAnchor;
+    if (
+      bz !== undefined &&
+      c.z - bz > 2.92 &&
+      (openDoorIds.has('boat_doors') || c.state === 'walking_out') &&
+      (c.state === 'walking_in' || c.state === 'walking_out')
+    ) {
+      const nextX = Math.max(-5.8, Math.min(5.8, c.x + dx));
+      const nextZ = Math.min(bz + 3.62, c.z + dz);
+      // Crossing back inside through the open doorway keeps full interior collision checks
+      if (nextZ - bz <= 2.92) {
+        const moved = moveWithCollisions(c.x, c.z, dx, dz, BOAT_CUSTOMER_COLLISION_RADIUS, collisionGrid, openDoorIds);
+        c.x = moved.x;
+        c.z = moved.z;
+        return;
+      }
+      c.x = nextX;
+      c.z = nextZ;
+      return;
+    }
     const moved = moveWithCollisions(c.x, c.z, dx, dz, BOAT_CUSTOMER_COLLISION_RADIUS, collisionGrid, openDoorIds);
     c.x = moved.x;
     c.z = moved.z;
@@ -1004,6 +1156,17 @@ export class CustomerManager {
     collisionGrid?: SpatialGrid,
     openDoorIds: ReadonlySet<string> = EMPTY_OPEN_DOORS
   ): void {
+    // Prevent lateral crowd pushes from pinning a shopper inside the narrow south gondola pass
+    const localZ = c.z - (c.boatZAnchor ?? 0);
+    const inSouthGondolaPass =
+      c.kind === 'boat' &&
+      c.state !== 'waiting' &&
+      localZ > 1.56 &&
+      localZ < 2.06 &&
+      c.x > -0.15 &&
+      c.x < 1.9;
+    if (inSouthGondolaPass) return;
+
     const minDist = 0.84;
     for (let j = 0; j < this.customers.length; j++) {
       if (j === selfIdx) continue;
