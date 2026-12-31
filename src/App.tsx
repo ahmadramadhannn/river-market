@@ -24,6 +24,7 @@ import { formatRupiah } from '../shared/rules';
 import { computeRestockSuggestions } from '../shared/market';
 import type {
   ActiveCustomerData,
+  BikePose,
   BoatStop,
   GraphicsQuality,
   HelperDuty,
@@ -31,10 +32,17 @@ import type {
   PaymentMethod,
   PlayerPose,
   ProjectedCustomerOrder,
+  RideStatus,
   SupplierId,
   UpgradeTrack,
   VillageVisitSummary,
 } from '../shared/types';
+import {
+  BIKE_HOME,
+  isNearSupplierCounter,
+  isNearWarehouseBikeBay,
+  SUPPLIER_WORLD,
+} from '../shared/supplierLocations';
 import { playPromoChime } from './game/audio';
 import { getWeatherState, type WeatherState } from '../shared/weather';
 import { savePoseKeepalive, useGameMutations, useGameState } from './api/client';
@@ -49,7 +57,7 @@ import { WarehousePanel } from './components/WarehousePanel';
 import { isAudioMuted, setAudioMuted, unlockAudio } from './game/audio';
 import { RiverMarketEngine, type EngineCallbacks, type EngineStats } from './game/RiverMarketEngine';
 
-type PanelId = null | 'pos' | 'warehouse' | 'travel' | 'house' | 'pause' | 'visit';
+type PanelId = null | 'pos' | 'warehouse' | 'supplier' | 'house' | 'pause' | 'visit';
 
 const SEEN_VISITS_KEY = 'rivermarket.seenVillageVisits';
 
@@ -89,6 +97,16 @@ function RiverMarketShell() {
     return new URLSearchParams(window.location.search).get('autostart') === '1' ? 'playing' : 'title';
   });
   const [panel, setPanel] = useState<PanelId>(null);
+  const [activeSupplier, setActiveSupplier] = useState<SupplierId | null>(null);
+  const [waypoint, setWaypoint] = useState<SupplierId | null>(null);
+  const [rideStatus, setRideStatus] = useState<RideStatus>({
+    riding: false,
+    bikeX: BIKE_HOME.x,
+    bikeZ: BIKE_HOME.z,
+    speedKmh: 0,
+    waypointSupplier: null,
+  });
+  const [playerPos, setPlayerPos] = useState<{ x: number; z: number }>({ x: BIKE_HOME.x, z: BIKE_HOME.z + 2 });
   const [nearestZone, setNearestZone] = useState<InteractionZone | null>(null);
   const [customers, setCustomers] = useState<ActiveCustomerData[]>([]);
   const [orderPreviews, setOrderPreviews] = useState<ProjectedCustomerOrder[]>([]);
@@ -213,6 +231,7 @@ function RiverMarketShell() {
     onCustomerTimeout: () => {},
     onClockTick: () => {},
     onPoseSave: () => {},
+    onRideStatusChange: () => {},
     onStatsUpdate: () => {},
     onDebugToggle: () => {},
     onViewModeChange: () => {},
@@ -220,15 +239,33 @@ function RiverMarketShell() {
   });
 
   callbacksRef.current = {
-    onInteractionChange: (zone) => setNearestZone(zone),
+    onInteractionChange: (zone) => {
+      setNearestZone(zone);
+      const p = engineRef.current?.getPose();
+      if (p) setPlayerPos({ x: p.x, z: p.z });
+    },
     onAction: (zone) => {
       if (zone.action === 'pos') setPanel('pos');
       else if (zone.action === 'warehouse') setPanel('warehouse');
       else if (zone.action === 'house') setPanel('house');
-      else if (zone.action === 'travel') setPanel('travel');
-      else if (zone.action === 'sail') {
+      else if (zone.action === 'supplier' && zone.supplierId) {
+        setActiveSupplier(zone.supplierId);
+        setPanel('supplier');
+      } else if (zone.action === 'sail') {
         const nextStop: BoatStop = serverState?.boatStop === 'village' ? 'dock' : 'village';
         void handleSailStop(nextStop);
+      }
+    },
+    onRideStatusChange: (status) => {
+      setRideStatus(status);
+      if (status.riding) {
+        setPlayerPos({ x: status.bikeX, z: status.bikeZ });
+        if (waypoint && isNearSupplierCounter(waypoint, status.bikeX, status.bikeZ)) {
+          setWaypoint(null);
+        }
+      } else {
+        const p = engineRef.current?.getPose();
+        if (p) setPlayerPos({ x: p.x, z: p.z });
       }
     },
     onCustomersChange: (list) => setCustomers(list),
@@ -294,6 +331,7 @@ function RiverMarketShell() {
         cur.pendingAdvance = 0;
         const savePromise = savePoseKeepalive({
           pose: engineRef.current?.getPose(),
+          bikePose: engineRef.current?.getBikePose(),
           advanceMinutes: adv,
         });
         if (crossesVisitBoundary) {
@@ -301,10 +339,14 @@ function RiverMarketShell() {
         }
       }
     },
-    onPoseSave: (pose: PlayerPose) => {
+    onPoseSave: (pose: PlayerPose, bikePose?: BikePose) => {
       const adv = latestClockRef.current.pendingAdvance;
       latestClockRef.current.pendingAdvance = 0;
-      savePoseKeepalive({ pose, advanceMinutes: adv > 0 ? adv : undefined });
+      savePoseKeepalive({
+        pose,
+        bikePose: bikePose ?? engineRef.current?.getBikePose(),
+        advanceMinutes: adv > 0 ? adv : undefined,
+      });
     },
     onStatsUpdate: (s) => setStats(s),
     onDebugToggle: (which) => {
@@ -332,7 +374,8 @@ function RiverMarketShell() {
       serverState.pose,
       callbacksRef,
       serverState.boatStop,
-      serverState.minuteOfDay
+      serverState.minuteOfDay,
+      serverState.bikePose
     );
     engine.syncState({
       shopCloseContext: serverState.shopCloseContext,
@@ -351,12 +394,16 @@ function RiverMarketShell() {
     engine.setMode(mode);
     engine.setPanelState(panel !== null, panel !== null && panel !== 'pos');
     engineRef.current = engine;
+    setRideStatus(engine.getRideStatus());
+    const initialP = engine.getPose();
+    setPlayerPos({ x: initialP.x, z: initialP.z });
 
     const handleBeforeUnload = () => {
       const adv = latestClockRef.current.pendingAdvance;
       latestClockRef.current.pendingAdvance = 0;
       savePoseKeepalive({
         pose: engine.getPose(),
+        bikePose: engine.getBikePose(),
         advanceMinutes: adv > 0 ? adv : undefined,
       });
     };
@@ -382,6 +429,10 @@ function RiverMarketShell() {
     }
   }, [mode, panel]);
 
+  useEffect(() => {
+    engineRef.current?.setWaypoint(waypoint);
+  }, [waypoint, Boolean(serverState)]);
+
   const handleStart = () => {
     (document.activeElement as HTMLElement | null)?.blur();
     unlockAudio();
@@ -390,8 +441,12 @@ function RiverMarketShell() {
 
   const handleNewGame = async () => {
     const fresh = await mutations.newGame.mutateAsync();
+    setWaypoint(null);
+    setActiveSupplier(null);
+    engineRef.current?.setWaypoint(null);
     engineRef.current?.setBoatStopImmediate(fresh.boatStop);
     engineRef.current?.setPose(fresh.pose);
+    engineRef.current?.setBikePose(fresh.bikePose);
     try {
       window.localStorage.removeItem(SEEN_VISITS_KEY);
     } catch {
@@ -469,19 +524,48 @@ function RiverMarketShell() {
     }
   };
 
-  const handleTravel = async (supplierId: SupplierId) => {
-    const res = await mutations.travel.mutateAsync(supplierId);
-    engineRef.current?.triggerTravelEffect();
-    showNotice(`Rode motorbike to supplier (+${res.tripMinutes} min).`);
-    return { tripMinutes: res.tripMinutes };
-  };
-
   const handlePurchase = async (payload: {
     supplierId: SupplierId;
     items: Array<{ productId: string; packs: number }>;
   }) => {
-    await mutations.purchase.mutateAsync(payload);
-    showNotice('Stock delivered to your warehouse.');
+    const engine = engineRef.current;
+    if (!engine) throw new Error('World is still loading. Try again in a moment.');
+    const pose = engine.getPose();
+    const bikePose = engine.getBikePose();
+    const site = SUPPLIER_WORLD[payload.supplierId];
+    if (!isNearSupplierCounter(payload.supplierId, pose.x, pose.z)) {
+      throw new Error(`Walk up to the ${site.signTitle} counter to shop here.`);
+    }
+    if (Math.hypot(bikePose.x - site.counter.x, bikePose.z - site.counter.z) > site.bikeMaxDistance) {
+      throw new Error('Your motorbike is too far away — bring it near the counter to load cargo.');
+    }
+    const cur = latestClockRef.current;
+    await mutations.purchase.mutateAsync({
+      ...payload,
+      pose,
+      bikePose,
+      clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+    });
+    showNotice('Goods loaded onto your motorbike — ride to the warehouse bike bay to unload.');
+  };
+
+  const handleUnloadBike = async () => {
+    const engine = engineRef.current;
+    if (!engine) throw new Error('World is still loading. Try again in a moment.');
+    const pose = engine.getPose();
+    const bikePose = engine.getBikePose();
+    if (!isNearWarehouseBikeBay(pose.x, pose.z, false)) {
+      throw new Error('Stand at the warehouse unloading bay to unload motorbike cargo.');
+    }
+    if (!isNearWarehouseBikeBay(bikePose.x, bikePose.z, true)) {
+      throw new Error('Your motorbike is not parked near the warehouse unloading bay. Park it on the yellow bay first.');
+    }
+    const cur = latestClockRef.current;
+    await mutations.unloadBike.mutateAsync({
+      pose,
+      bikePose,
+      clock: { day: cur.day, minuteOfDay: cur.minuteOfDay },
+    });
   };
 
   const handleTransfer = async (payload: {
@@ -581,6 +665,12 @@ function RiverMarketShell() {
       }
     : null;
 
+  const liveEnginePose = engineRef.current?.getPose();
+  const liveEngineBikePose = engineRef.current?.getBikePose();
+  const nearBikeBay =
+    isNearWarehouseBikeBay(liveEnginePose?.x ?? playerPos.x, liveEnginePose?.z ?? playerPos.z, false) &&
+    isNearWarehouseBikeBay(liveEngineBikePose?.x ?? rideStatus.bikeX, liveEngineBikePose?.z ?? rideStatus.bikeZ, true);
+
   return (
     <div className="relative w-full h-full overflow-hidden">
       {/* Permanent isolated 3D WebGL mount */}
@@ -644,7 +734,15 @@ function RiverMarketShell() {
           showFpsCounter={showFpsCounter}
           stats={stats}
           sailing={mutations.sail.isPending}
-          onOpenPanel={(p) => setPanel(p)}
+          rideStatus={rideStatus}
+          waypoint={waypoint}
+          playerPos={playerPos}
+          onSetWaypoint={(id) => setWaypoint(id)}
+          onToggleRide={() => engineRef.current?.toggleBikeMountOrDismount()}
+          onOpenPanel={(p) => {
+            if (p === 'supplier') setActiveSupplier(null);
+            setPanel(p);
+          }}
           onSailStop={(stop) => {
             void handleSailStop(stop);
           }}
@@ -683,17 +781,23 @@ function RiverMarketShell() {
           state={mergedState}
           onClose={() => setPanel(null)}
           onTransfer={handleTransfer}
+          onUnloadBike={handleUnloadBike}
+          nearBikeBay={nearBikeBay}
           onWriteOff={handleWriteOff}
           onPurchaseUpgrade={handlePurchaseUpgrade}
           onUpdateHelper={handleUpdateHelper}
         />
       )}
 
-      {mergedState && panel === 'travel' && (
+      {mergedState && panel === 'supplier' && (
         <SupplierPanel
           state={mergedState}
+          supplierId={activeSupplier}
+          playerPos={playerPos}
+          waypoint={waypoint}
+          onSetWaypoint={(id) => setWaypoint(id)}
+          onSelectSupplier={(id) => setActiveSupplier(id)}
           onClose={() => setPanel(null)}
-          onTravel={handleTravel}
           onPurchase={handlePurchase}
         />
       )}

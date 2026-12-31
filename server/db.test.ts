@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getMarketContextKey } from '../shared/calendar';
-import { SUPPLIER_WORLD, WAREHOUSE_BIKE_BAY } from '../shared/supplierLocations';
+import { SUPPLIER_WORLD, WAREHOUSE_BIKE_BAY, estimateSupplierRideMinutes } from '../shared/supplierLocations';
+import { getBikeTopSpeedMs } from '../shared/upgrades';
 import { DatabaseSync } from 'node:sqlite';
 import { RiverMarketDB } from './db';
 
@@ -158,12 +159,12 @@ test('boat upgrades, custom retail pricing/promos, and new-game reset persist pr
     // Insufficient cash rejects Tier 2 Cooler (Rp 140.000)
     assert.throws(() => db.purchaseUpgrade('cooler'), /Not enough cash/);
 
-    // Tier 2 Engine reduces river crossing time (10m -> 6m) and supplier motorbike trip (15m -> 13m)
+    // Tier 2 Engine reduces river crossing time (10m -> 6m) and speeds up real motorbike riding
     const fastSail = db.sailBoat('village');
     assert.equal(fastSail.tripMinutes, 6);
-    const fastTrip = db.travelToSupplier('pasar');
-    assert.equal(fastTrip.tripMinutes, 13);
-    // Sail back to Home Dock before selling: at ~06:25 the morning village visit hasn't opened yet
+    assert.ok(estimateSupplierRideMinutes('pasar', 2) < estimateSupplierRideMinutes('pasar', 1));
+    assert.ok(getBikeTopSpeedMs(2) > getBikeTopSpeedMs(1));
+    // Sail back to Home Dock before selling: before 06:30 morning village visit opening
     const backHome = db.sailBoat('dock');
     assert.equal(backHome.tripMinutes, 6);
     assert.equal(backHome.snapshot.boatStop, 'dock');

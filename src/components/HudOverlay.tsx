@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Anchor,
+  Bike,
   ClipboardList,
   Cloud,
   CloudRain,
@@ -36,7 +37,8 @@ import {
   getEffectiveUnitPrice,
   getProductStockCounts,
 } from '../../shared/rules';
-import type { BoatStop, GameStateSnapshot, ProjectedCustomerOrder } from '../../shared/types';
+import type { BoatStop, GameStateSnapshot, ProjectedCustomerOrder, RideStatus, SupplierId } from '../../shared/types';
+import { getCompassDirectionLabel, SUPPLIER_WORLD } from '../../shared/supplierLocations';
 import type { WeatherState } from '../../shared/weather';
 import type { EngineStats } from '../game/RiverMarketEngine';
 
@@ -52,7 +54,12 @@ interface HudOverlayProps {
   showFpsCounter: boolean;
   stats: EngineStats;
   sailing?: boolean;
-  onOpenPanel: (panel: 'pos' | 'warehouse' | 'travel' | 'house' | 'pause') => void;
+  rideStatus: RideStatus;
+  waypoint: SupplierId | null;
+  playerPos: { x: number; z: number };
+  onSetWaypoint: (id: SupplierId | null) => void;
+  onToggleRide: () => void;
+  onOpenPanel: (panel: 'pos' | 'warehouse' | 'supplier' | 'house' | 'pause') => void;
   onSailStop: (stop: BoatStop) => void;
   onInteract: () => void;
   onToggleView: () => void;
@@ -77,6 +84,11 @@ export function HudOverlay({
   showFpsCounter,
   stats,
   sailing = false,
+  rideStatus,
+  waypoint,
+  playerPos,
+  onSetWaypoint,
+  onToggleRide,
   onOpenPanel,
   onSailStop,
   onInteract,
@@ -114,6 +126,9 @@ export function HudOverlay({
     state.boatStop === 'dock' && (villageRoute !== null || visitActive || visitPhase === 'upcoming');
   const cargoUsed = computeUsedSlots(state.batches, 'boat', false);
   const coolerUsed = computeUsedSlots(state.batches, 'boat', true);
+  const bikeDryUsed = computeUsedSlots(state.batches, 'bike', false);
+  const bikeColdUsed = computeUsedSlots(state.batches, 'bike', true);
+  const waypointSite = waypoint ? SUPPLIER_WORLD[waypoint] : null;
   const lowCount = state.lowStockProductIds.length;
   const nextStop: BoatStop = state.boatStop === 'dock' ? 'village' : 'dock';
   const stockCounts = useMemo(() => getProductStockCounts(state.batches), [state.batches]);
@@ -640,19 +655,22 @@ export function HudOverlay({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="hud-map-btn"
             onClick={(e) => {
               e.currentTarget.blur();
-              onOpenPanel('travel');
+              onOpenPanel('supplier');
             }}
-            aria-label="Travel to Suppliers"
-            className="flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="Open Supplier Route Map"
+            className={`flex items-center gap-1.5 h-10 px-3 rounded-lg text-xs font-semibold text-teak-950 hover:bg-rattan-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              waypoint ? 'ring-1 ring-river-600/40' : ''
+            }`}
             style={{
-              background: 'rgba(250, 247, 242, 0.9)',
+              background: waypoint ? 'rgba(230, 245, 244, 0.95)' : 'rgba(250, 247, 242, 0.9)',
               border: '1px solid rgba(89, 67, 49, 0.16)',
             }}
           >
             <Compass className="w-4 h-4 text-market-600" />
-            <span className="hidden sm:inline">Suppliers</span>
+            <span className="hidden sm:inline">Map</span>
           </button>
 
           <button
@@ -727,8 +745,81 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* Center alerts: morning visit reminder + transient non-blocking feedback notice */}
+      {/* Center alerts: waypoint banner + morning visit reminder + transient notice */}
       <div className="flex flex-col items-center gap-2">
+        {waypointSite && (
+          <div
+            data-testid="hud-waypoint-banner"
+            className="pointer-events-auto flex items-center gap-3 rounded-xl px-3.5 py-2 text-xs font-semibold text-teak-950"
+            style={{
+              background: 'rgba(250, 247, 242, 0.95)',
+              border: '1px solid rgba(27, 92, 88, 0.4)',
+              boxShadow: '0 8px 22px rgba(27, 20, 14, 0.14)',
+            }}
+          >
+            <Compass className="w-4 h-4 text-river-700 shrink-0" />
+            <span className="tabular-nums">
+              {waypointSite.mapLabel} ·{' '}
+              {getCompassDirectionLabel(
+                playerPos.x,
+                playerPos.z,
+                waypointSite.counter.x,
+                waypointSite.counter.z
+              )}{' '}
+              ·{' '}
+              {Math.round(
+                Math.hypot(waypointSite.counter.x - playerPos.x, waypointSite.counter.z - playerPos.z)
+              )}{' '}
+              m
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-clear-waypoint"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSetWaypoint(null);
+              }}
+              className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-bold bg-rattan-100 hover:bg-rattan-200 text-teak-800 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+        {rideStatus.riding && (
+          <div
+            data-testid="hud-ride-panel"
+            className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-xl px-4 py-2 text-xs font-semibold text-teak-950"
+            style={{
+              background: 'rgba(250, 247, 242, 0.94)',
+              border: '1px solid rgba(89, 67, 49, 0.2)',
+              boxShadow: '0 8px 22px rgba(27, 20, 14, 0.14)',
+            }}
+          >
+            <span className="inline-flex items-center gap-1.5 tabular-nums text-river-700">
+              <Bike className="w-4 h-4" />
+              {rideStatus.speedKmh} km/h
+            </span>
+            <span className="tabular-nums text-teak-700">
+              Bike dry {bikeDryUsed}/{state.bikeCargoCap} · cold {bikeColdUsed}/{state.bikeCoolerCap}
+            </span>
+            <span className="text-[11px] font-medium text-teak-700 hidden sm:inline">
+              W/S gas · A/D steer · Shift boost · E shop · F get off
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-dismount-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleRide();
+              }}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold text-paper-50 bg-river-700 hover:bg-river-600 cursor-pointer"
+            >
+              Get Off (F)
+            </button>
+          </div>
+        )}
         {showVisitReminder && (
           <div
             data-testid="hud-visit-reminder"
@@ -847,7 +938,7 @@ export function HudOverlay({
         {/* Compact right-side quiet hint */}
         <div className="hidden md:flex items-center gap-1.5 text-xs font-medium text-paper-50 hud-text-shadow">
           <ClipboardList className="w-3.5 h-3.5" />
-          <span>{viewMode === 'first' ? 'First person' : 'Third person'} · Move mouse to look · V · F3 Stats · F4 Colliders</span>
+          <span>{rideStatus.riding ? 'Riding · F get off · E interact' : `${viewMode === 'first' ? 'First person' : 'Third person'} · Move mouse to look · V · F3 Stats · F4 Colliders`}</span>
         </div>
       </div>
     </div>

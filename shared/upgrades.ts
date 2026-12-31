@@ -13,7 +13,6 @@ export interface UpgradeLevelDef {
   bikeTopSpeedMs?: number;
   sailMinutes?: number;
   sailAnimSeconds?: number;
-  supplierSpeedMultiplier?: number;
 }
 
 export const UPGRADE_TRACKS: Record<
@@ -92,7 +91,6 @@ export const UPGRADE_TRACKS: Record<
         summary: '10 min river crossing · 24-slot bike rack & 10-slot cooler (50 km/h)',
         sailMinutes: 10,
         sailAnimSeconds: 2.0,
-        supplierSpeedMultiplier: 1.0,
         bikeCargoCap: 24,
         bikeCoolerCap: 10,
         bikeTopSpeedMs: 14,
@@ -104,7 +102,6 @@ export const UPGRADE_TRACKS: Record<
         summary: '6 min crossing · 32-slot bike rack & 16-slot cooler · 20% faster bike',
         sailMinutes: 6,
         sailAnimSeconds: 1.45,
-        supplierSpeedMultiplier: 0.85,
         bikeCargoCap: 32,
         bikeCoolerCap: 16,
         bikeTopSpeedMs: 16.8,
@@ -116,7 +113,6 @@ export const UPGRADE_TRACKS: Record<
         summary: '3 min crossing · 44-slot bike rack & 24-slot cooler · 39% faster bike',
         sailMinutes: 3,
         sailAnimSeconds: 1.05,
-        supplierSpeedMultiplier: 0.7,
         bikeCargoCap: 44,
         bikeCoolerCap: 24,
         bikeTopSpeedMs: 19.5,
@@ -143,7 +139,7 @@ export function getBikeCargoCap(engineTier: number): number {
 }
 
 export function getBikeCoolerCap(engineTier: number): number {
-  return getUpgradeLevel('engine', engineTier).bikeCoolerCap ?? 6;
+  return getUpgradeLevel('engine', engineTier).bikeCoolerCap ?? 10;
 }
 
 export function getBikeTopSpeedMs(engineTier: number): number {

@@ -941,10 +941,6 @@ export class RiverMarketEngine {
     playBoatHornAndEngine(this.sailDuration);
   }
 
-  public triggerTravelEffect(): void {
-    this.travelSpinTimer = 1.8;
-  }
-
   public resolveCustomer(customerId: string, happy: boolean): void {
     this.customers.triggerServed(customerId, happy);
     this.callbacksRef.current.onCustomersChange(this.customers.getWaitingList());

@@ -61,15 +61,6 @@ export function useGameMutations() {
     onSuccess: setSnapshot,
   });
 
-  const travel = useMutation({
-    mutationFn: (supplierId: SupplierId) =>
-      apiRequest<{ snapshot: GameStateSnapshot; tripMinutes: number }>('/travel', {
-        method: 'POST',
-        body: JSON.stringify({ supplierId }),
-      }),
-    onSuccess: (res) => setSnapshot(res.snapshot),
-  });
-
   const sail = useMutation({
     mutationFn: (payload: { stop: BoatStop; clock?: ClockHint }) =>
       apiRequest<{ snapshot: GameStateSnapshot; tripMinutes: number; stop: BoatStop }>('/sail', {
@@ -191,7 +182,6 @@ export function useGameMutations() {
   return {
     purchase,
     unloadBike,
-    travel,
     sail,
     transfer,
     completeSale,

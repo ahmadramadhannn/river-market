@@ -73,13 +73,6 @@ export function createApiApp(db: RiverMarketDB) {
     return c.json(db.unloadBikeCargo(body));
   });
 
-  api.post('/travel', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      supplierId: SupplierId;
-    };
-    return c.json(db.travelToSupplier(body.supplierId));
-  });
-
   api.post('/sail', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       stop: BoatStop;

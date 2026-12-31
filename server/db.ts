@@ -1115,40 +1115,6 @@ export class RiverMarketDB {
     });
   }
 
-  public travelToSupplier(supplierId: SupplierId): {
-    snapshot: GameStateSnapshot;
-    tripMinutes: number;
-  } {
-    return this.withTransaction(() => {
-      const supplier = SUPPLIERS[supplierId];
-      if (!supplier) throw new GameError('Unknown supplier.');
-      const row = this.getStateRow();
-      const prevDay = Number(row.day);
-      const prevMin = Number(row.minute_of_day);
-      const boatStop: BoatStop = String(row.boat_stop) === 'village' ? 'village' : 'dock';
-      const engineLevel = getUpgradeLevel('engine', Number(row.engine_tier ?? 1));
-      const tripMinutes = Math.max(
-        5,
-        Math.round(supplier.tripMinutes * (engineLevel.supplierSpeedMultiplier ?? 1))
-      );
-      const next = advanceClock(prevDay, prevMin, tripMinutes);
-
-      this.db
-        .prepare('UPDATE game_state SET day = ?, minute_of_day = ? WHERE id = 1')
-        .run(next.day, next.minuteOfDay);
-
-      if (next.daysCrossed > 0) {
-        this.processSpoilage(next.day, next.minuteOfDay);
-      }
-      this.processVillageVisitsForInterval(prevDay, prevMin, next.day, next.minuteOfDay, boatStop);
-
-      return {
-        snapshot: this.getSnapshotInternal(),
-        tripMinutes,
-      };
-    });
-  }
-
   public sailBoat(stop: BoatStop, tripMinutesOverride?: number, clockHint?: ClockHint): {
     snapshot: GameStateSnapshot;
     tripMinutes: number;

@@ -37,7 +37,7 @@ export interface InteractionZone {
   cx: number;
   cz: number;
   radius: number;
-  action: 'pos' | 'warehouse' | 'house' | 'travel' | 'bike' | 'supplier' | 'door' | 'lift' | 'sail';
+  action: 'pos' | 'warehouse' | 'house' | 'bike' | 'supplier' | 'door' | 'lift' | 'sail';
   doorId?: string;
   supplierId?: SupplierId;
 }

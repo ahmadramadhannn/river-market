@@ -288,10 +288,3 @@ export interface CustomerResolveResult {
   reputation: number;
   delta: number;
 }
-
-export interface TravelResult {
-  day: number;
-  minuteOfDay: number;
-  tripMinutes: number;
-  arrivedAt: SupplierId;
-}

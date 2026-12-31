@@ -295,7 +295,7 @@ test('boat upgrade tiers advance cleanly and cap at tier 3', () => {
 
   assert.equal(getUpgradeLevel('cooler', 2).boatCoolerCap, 22);
   assert.equal(getUpgradeLevel('engine', 3).sailMinutes, 3);
-  assert.equal(getUpgradeLevel('engine', 3).supplierSpeedMultiplier, 0.7);
+  assert.equal(getUpgradeLevel('engine', 3).bikeTopSpeedMs, 19.5);
 });
 
 test('custom pricing, promo clamping, cart discounting, and promo reputation bonus', () => {
