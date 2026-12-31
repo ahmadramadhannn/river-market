@@ -93,6 +93,18 @@ test('a buyer cannot walk through a minimarket gondola shelf', () => {
   manager.customers.length = 0;
 });
 
+test('a buyer keeps visible-character clearance beside a minimarket gondola shelf', () => {
+  const grid = new SpatialGrid();
+  for (const collider of buildShopBoatColliders(0, 0, 'dock')) grid.add(collider);
+  const customer = makeCustomer(1.75, 0.6);
+  manager.customers.push(customer);
+
+  moveWalker(manager, customer, -1, 0, grid, new Set(['boat_doors']));
+
+  assert.ok(customer.x >= 1.08 + 0.55 - 0.01, `Buyer clipped the shelf edge at x=${customer.x}`);
+  manager.customers.length = 0;
+});
+
 test('crowd separation cannot push a buyer through a minimarket gondola shelf', () => {
   const grid = new SpatialGrid();
   for (const collider of buildShopBoatColliders(0, 0, 'dock')) grid.add(collider);

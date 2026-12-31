@@ -110,7 +110,7 @@ const BROWSE_LOCAL: Array<[number, number]> = [
   [-4.15, -1.0], // NW produce/aisle
   [-1.05, 0.6],  // Grand center aisle south
   [-1.05, -1.2], // Grand center aisle north
-  [1.75, 0.6],   // East gondola aisle
+  [1.95, 1.3],   // East gondola aisle
   [3.95, 0.95],  // Drinks chiller & ice cream freezer
 ];
 
@@ -125,6 +125,7 @@ const QUEUE_LOCAL: Array<[number, number]> = [
 ];
 
 const EMPTY_OPEN_DOORS = new Set<string>();
+const BOAT_CUSTOMER_COLLISION_RADIUS = 0.55;
 
 export class CustomerManager {
   private readonly mat: MaterialPalette;
@@ -990,7 +991,7 @@ export class CustomerManager {
       c.z += dz;
       return;
     }
-    const moved = moveWithCollisions(c.x, c.z, dx, dz, 0.38, collisionGrid, openDoorIds);
+    const moved = moveWithCollisions(c.x, c.z, dx, dz, BOAT_CUSTOMER_COLLISION_RADIUS, collisionGrid, openDoorIds);
     c.x = moved.x;
     c.z = moved.z;
   }
