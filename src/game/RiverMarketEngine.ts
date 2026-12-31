@@ -24,6 +24,7 @@ import {
 } from '../../shared/lod';
 import type {
   ActiveCustomerData,
+  BikePose,
   BoatStop,
   GraphicsQuality,
   HelperDuty,
@@ -32,9 +33,18 @@ import type {
   ProductPricing,
   ProjectedCustomerOrder,
   RenderScale,
+  RideStatus,
   StockBatch,
+  SupplierId,
 } from '../../shared/types';
-import { getUpgradeLevel } from '../../shared/upgrades';
+import { getBikeTopSpeedMs, getUpgradeLevel } from '../../shared/upgrades';
+import {
+  BIKE_HOME,
+  SUPPLIER_WORLD,
+  WORLD_LIMITS,
+  computeRideClockMinutesPerSecond,
+  findSupplierAtPosition,
+} from '../../shared/supplierLocations';
 import {
   getWeatherState,
   isWeatherPhase,
@@ -60,6 +70,8 @@ import {
   type ShadowSurfaceBounds,
 } from './planarShadow';
 import { createRiggedCharacter, type CharacterAnimState, type RiggedCharacter } from './skeleton';
+import { buildRideableMotorbike, type RideableMotorbike } from './models/motorbike';
+import { WHOLESALER_ATTENDANT } from './models/supplierPlan';
 import {
   MAIN_VILLAGE_PATHS,
   VILLAGE_WALK_BOUNDS,
@@ -96,7 +108,8 @@ export interface EngineCallbacks {
   onCustomersChange: (list: ActiveCustomerData[]) => void;
   onCustomerTimeout: (customerId: string) => void;
   onClockTick: (deltaMinutes: number) => void;
-  onPoseSave: (pose: PlayerPose) => void;
+  onPoseSave: (pose: PlayerPose, bikePose?: BikePose) => void;
+  onRideStatusChange?: (status: RideStatus) => void;
   onStatsUpdate: (stats: EngineStats) => void;
   onDebugToggle: (which: 'f3' | 'f4') => void;
   onViewModeChange: (mode: 'first' | 'third') => void;
@@ -223,6 +236,36 @@ export class RiverMarketEngine {
   private liftOpen = false;
   private travelSpinTimer = 0;
 
+  // Rideable motorbike (dynamic, never in static bake zones or SpatialGrid)
+  private readonly bike: RideableMotorbike;
+  private bikeX: number;
+  private bikeZ: number;
+  private bikeHeading: number;
+  private bikeSpeed = 0;
+  private bikeSteerVisual = 0;
+  private bikeLean = 0;
+  private isRidingBike = false;
+  private savedViewModeBeforeRide: 'first' | 'third' = 'first';
+  private engineTier = 1;
+  private waypointSupplier: SupplierId | null = null;
+  private rideSyncAccumSec = 0;
+  private readonly bikeZone: InteractionZone = {
+    id: 'zone_dynamic_bike',
+    label: 'Ride Motorbike',
+    hint: 'Press E to ride · W/S throttle · A/D steer · Shift boost · F get off',
+    cx: 0,
+    cz: 0,
+    radius: 2.8,
+    action: 'bike',
+  };
+  private ridingAllowedInteractions: Record<BoatStop, InteractionZone[]>;
+  private readonly beaconGroup = new THREE.Group();
+  private readonly beaconDiamond: THREE.Mesh;
+  private readonly beaconPillarGeo: THREE.BufferGeometry;
+  private readonly beaconDiamondGeo: THREE.BufferGeometry;
+  private readonly beaconPillarMat: THREE.MeshBasicMaterial;
+  private readonly beaconDiamondMat: THREE.MeshBasicMaterial;
+
   // Floating minimarket mooring & river crossing state
   private boatStop: BoatStop = 'dock';
   private boatZ = BOAT_DOCK_Z;
@@ -277,7 +320,8 @@ export class RiverMarketEngine {
     initialPose: PlayerPose,
     callbacksRef: { current: EngineCallbacks },
     initialBoatStop: BoatStop = 'dock',
-    initialMinuteOfDay = 360
+    initialMinuteOfDay = 360,
+    initialBikePose: BikePose = BIKE_HOME
   ) {
     this.container = container;
     this.callbacksRef = callbacksRef;
@@ -297,6 +341,9 @@ export class RiverMarketEngine {
     this.sailStartZ = this.boatZ;
     this.minuteOfDay = initialMinuteOfDay;
     this.smoothSunProgress = getSunProgress(initialMinuteOfDay);
+    this.bikeX = initialBikePose.x;
+    this.bikeZ = initialBikePose.z;
+    this.bikeHeading = normalizeAngle(initialBikePose.yaw);
 
     // Detect software WebGL (SwiftShader/llvmpipe) to pace loop safely without changing scene content
     this.isSoftwareGl = (() => {
@@ -332,7 +379,7 @@ export class RiverMarketEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#c8dce6');
-    this.fog = new THREE.Fog('#c8dce6', 26, 82);
+    this.fog = new THREE.Fog('#c8dce6', 26, 96);
     this.scene.fog = this.fog;
 
     // Procedural studio environment map so metal/freezer/chrome read brightly
@@ -340,7 +387,7 @@ export class RiverMarketEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.15, 160);
+    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.15, 200);
 
     // Warm directional key sun + cool sky/ground HemisphereLight
     this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.85);
@@ -360,7 +407,7 @@ export class RiverMarketEngine {
     this.scene.add(this.world.root);
 
     // Planar reflection river (widened channel z = 0.8..20.4)
-    this.water = createPlanarWater(-0.35, 130, 19.6, 10.6, this.isSoftwareGl);
+    this.water = createPlanarWater(-0.35, 198, 19.6, 10.6, this.isSoftwareGl);
     this.scene.add(this.water.mesh);
 
     // Optional URL weather preview param (?weather=sunny|breezy|shower|sunbreak)
@@ -417,10 +464,49 @@ export class RiverMarketEngine {
       pantsColor: '#3a4a54',
       hasCapingHat: false,
     });
-    this.villagerRig.root.position.set(16.6, 0, -2.5);
-    this.villagerRig.root.rotation.y = Math.PI * 0.1;
+    this.villagerRig.root.position.set(WHOLESALER_ATTENDANT.x, 0, WHOLESALER_ATTENDANT.z);
+    this.villagerRig.root.rotation.y = WHOLESALER_ATTENDANT.yaw;
     this.villagerShadow = this.shadowBatch.acquire('villager_planar_shadow');
     this.scene.add(this.villagerRig.root);
+
+    // Dynamic rideable motorbike (3 base draw calls + optional cargo crate mesh)
+    this.bike = buildRideableMotorbike(this.materials);
+    this.bike.group.position.set(this.bikeX, 0.06, this.bikeZ);
+    this.bike.group.rotation.y = this.bikeHeading + Math.PI;
+    this.scene.add(this.bike.group);
+
+    this.ridingAllowedInteractions = {
+      dock: this.world.interactionsByStop.dock.filter(
+        (z) => z.action === 'supplier' || z.action === 'warehouse' || z.action === 'pos'
+      ),
+      village: this.world.interactionsByStop.village.filter(
+        (z) => z.action === 'supplier' || z.action === 'warehouse' || z.action === 'pos'
+      ),
+    };
+
+    // GPS waypoint beacon (hidden until player picks a destination on the route map)
+    this.beaconPillarGeo = new THREE.CylinderGeometry(0.28, 0.28, 7.2, 12, 1, true);
+    this.beaconPillarMat = new THREE.MeshBasicMaterial({
+      color: '#f4d35e',
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beaconPillar = new THREE.Mesh(this.beaconPillarGeo, this.beaconPillarMat);
+    beaconPillar.position.y = 3.6;
+    this.beaconDiamondGeo = new THREE.OctahedronGeometry(0.68, 0);
+    this.beaconDiamondMat = new THREE.MeshBasicMaterial({
+      color: '#f4d35e',
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.beaconDiamond = new THREE.Mesh(this.beaconDiamondGeo, this.beaconDiamondMat);
+    this.beaconDiamond.position.y = 7.6;
+    this.beaconGroup.add(beaconPillar, this.beaconDiamond);
+    this.beaconGroup.visible = false;
+    this.scene.add(this.beaconGroup);
 
     // Kampung neighbors: near-bank standers + path-walking Halte Desa Seberang community walkers
     this.villagerNpcs = this.world.villagerSpots.map((spot, idx) => {
@@ -628,6 +714,10 @@ export class RiverMarketEngine {
       this.triggerNearestInteraction();
       return;
     }
+    if (key === 'f' && !e.repeat) {
+      this.toggleBikeMountOrDismount();
+      return;
+    }
     if (key === 'o' && !e.repeat) {
       this.callbacksRef.current.onToggleShopOpen?.();
       return;
@@ -690,9 +780,10 @@ export class RiverMarketEngine {
   }
 
   public toggleViewMode(): void {
+    if (this.isRidingBike) return;
     this.viewMode = this.viewMode === 'first' ? 'third' : 'first';
     this.callbacksRef.current.onViewModeChange(this.viewMode);
-    this.callbacksRef.current.onPoseSave(this.getPose());
+    this.callbacksRef.current.onPoseSave(this.getPose(), this.getBikePose());
   }
 
   public setMode(mode: 'title' | 'playing' | 'paused'): void {
@@ -768,6 +859,7 @@ export class RiverMarketEngine {
       this.applyRenderScale();
     }
     if (data.engineTier !== undefined) {
+      this.engineTier = data.engineTier;
       this.sailDuration = getUpgradeLevel('engine', data.engineTier).sailAnimSeconds ?? 2.0;
     }
     if (data.pricing) {
@@ -775,12 +867,16 @@ export class RiverMarketEngine {
     }
     if (data.batches) {
       const boatQuantities: Record<string, number> = {};
+      let bikeUnits = 0;
       for (const b of data.batches) {
         if (b.location === 'boat' && b.quantity > 0) {
           boatQuantities[b.productId] = (boatQuantities[b.productId] ?? 0) + b.quantity;
+        } else if (b.location === 'bike' && b.quantity > 0) {
+          bikeUnits += b.quantity;
         }
       }
       this.world.syncBoatStock(boatQuantities);
+      this.bike.setCargoUnits(bikeUnits);
     }
     if (data.boatStop && data.boatStop !== this.boatStop && !this.isSailing) {
       this.setBoatStopImmediate(data.boatStop);
@@ -813,6 +909,7 @@ export class RiverMarketEngine {
 
   public sailToStop(stop: BoatStop): void {
     if (this.boatStop === stop && !this.isSailing) return;
+    if (this.isRidingBike) this.dismountBike(false);
     // Safely bring the shopkeeper aboard inside the wheelhouse area for the crossing
     const onBoat =
       Math.abs(this.px) <= 5.8 &&
@@ -859,10 +956,187 @@ export class RiverMarketEngine {
     );
   }
 
+  public getBikePose(): BikePose {
+    return {
+      x: Number(this.bikeX.toFixed(2)),
+      z: Number(this.bikeZ.toFixed(2)),
+      yaw: Number(this.bikeHeading.toFixed(3)),
+    };
+  }
+
+  public getRideStatus(): RideStatus {
+    return {
+      riding: this.isRidingBike,
+      bikeX: Number(this.bikeX.toFixed(2)),
+      bikeZ: Number(this.bikeZ.toFixed(2)),
+      speedKmh: Math.round(Math.abs(this.bikeSpeed) * 3.6),
+      waypointSupplier: this.waypointSupplier,
+    };
+  }
+
+  private emitRideStatus(): void {
+    this.callbacksRef.current.onRideStatusChange?.(this.getRideStatus());
+  }
+
+  public setBikePose(pose: BikePose): void {
+    if (this.isRidingBike) this.dismountBike(false);
+    this.bikeX = pose.x;
+    this.bikeZ = pose.z;
+    this.bikeHeading = normalizeAngle(pose.yaw);
+    this.bikeSpeed = 0;
+    this.bikeLean = 0;
+    this.bikeSteerVisual = 0;
+    this.bike.group.position.set(this.bikeX, 0.06, this.bikeZ);
+    this.bike.group.rotation.y = this.bikeHeading + Math.PI;
+    this.bike.leanGroup.rotation.z = 0;
+    this.bike.frontWheel.rotation.y = 0;
+    this.snapCamera = true;
+    this.lastNearestId = null;
+    this.emitRideStatus();
+  }
+
+  public mountBike(): boolean {
+    if (this.isRidingBike || this.isSailing || this.mode !== 'playing') return false;
+    if (Math.hypot(this.px - this.bikeX, this.pz - this.bikeZ) > 3.4) return false;
+    this.savedViewModeBeforeRide = this.viewMode;
+    if (this.viewMode !== 'third') {
+      this.viewMode = 'third';
+      this.callbacksRef.current.onViewModeChange('third');
+    }
+    this.isRidingBike = true;
+    this.bikeSpeed = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.px = this.bikeX;
+    this.pz = this.bikeZ;
+    this.yaw = this.bikeHeading;
+    this.targetYaw = this.bikeHeading;
+    this.pitch = -0.06;
+    this.targetPitch = -0.06;
+    this.playerFacingYaw = this.bikeHeading + Math.PI;
+    this.snapCamera = true;
+    this.poseSaveAccumSec = 0;
+    this.rideSyncAccumSec = 0;
+    this.lastNearestId = null;
+    this.callbacksRef.current.onInteractionChange(null);
+    this.emitRideStatus();
+    this.callbacksRef.current.onPoseSave(this.getPose(), this.getBikePose());
+    return true;
+  }
+
+  public dismountBike(persist = true): void {
+    if (!this.isRidingBike) return;
+    const leftX = -Math.cos(this.bikeHeading);
+    const leftZ = Math.sin(this.bikeHeading);
+    const activeGrid = this.world.grids[this.boatStop];
+    const avoidBike = [{ cx: this.bikeX, cz: this.bikeZ, radius: 0.64 }];
+    const rearX = Math.sin(this.bikeHeading);
+    const rearZ = Math.cos(this.bikeHeading);
+    const candidates: Array<[number, number]> = [
+      [leftX * 1.3, leftZ * 1.3],
+      [-leftX * 1.3, -leftZ * 1.3],
+      [leftX * 1.0 + rearX * 1.3, leftZ * 1.0 + rearZ * 1.3],
+      [rearX * 1.6, rearZ * 1.6],
+    ];
+    let destX = this.bikeX + leftX * 1.3;
+    let destZ = this.bikeZ + leftZ * 1.3;
+    for (const [ox, oz] of candidates) {
+      const res = moveWithCollisions(
+        this.bikeX,
+        this.bikeZ,
+        ox,
+        oz,
+        0.38,
+        activeGrid,
+        this.openDoors,
+        avoidBike
+      );
+      if (Math.hypot(res.x - this.bikeX, res.z - this.bikeZ) >= 0.95) {
+        destX = res.x;
+        destZ = res.z;
+        break;
+      }
+    }
+    this.px = Math.max(WORLD_LIMITS.minX + 0.5, Math.min(WORLD_LIMITS.maxX - 0.5, destX));
+    this.pz = Math.max(WORLD_LIMITS.minZ + 0.5, Math.min(WORLD_LIMITS.maxZ - 0.3, destZ));
+    this.py = this.getFloorHeight(this.px, this.pz).y;
+    this.isRidingBike = false;
+    this.bikeSpeed = 0;
+    this.bikeSteerVisual = 0;
+    this.bikeLean = 0;
+    this.bike.leanGroup.rotation.z = 0;
+    this.bike.frontWheel.rotation.y = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.smoothMoveSpeed = 0;
+    this.smoothBobWeight = 0;
+    this.viewMode = this.savedViewModeBeforeRide;
+    this.callbacksRef.current.onViewModeChange(this.viewMode);
+    this.yaw = this.bikeHeading;
+    this.targetYaw = this.bikeHeading;
+    this.playerFacingYaw = this.bikeHeading + Math.PI;
+    this.snapCamera = true;
+    this.lastNearestId = null;
+    this.callbacksRef.current.onInteractionChange(null);
+    this.emitRideStatus();
+    if (persist) this.callbacksRef.current.onPoseSave(this.getPose(), this.getBikePose());
+  }
+
+  public toggleBikeMountOrDismount(): void {
+    if (this.isRidingBike) {
+      this.dismountBike(true);
+    } else {
+      this.mountBike();
+    }
+  }
+
+  public setWaypoint(id: SupplierId | null): void {
+    this.waypointSupplier = id;
+    if (!id) {
+      this.beaconGroup.visible = false;
+    } else {
+      const site = SUPPLIER_WORLD[id];
+      this.beaconGroup.position.set(site.counter.x, 0.05, site.counter.z);
+      this.beaconPillarMat.color.set(site.accentColor);
+      this.beaconDiamondMat.color.set(site.accentColor);
+      this.beaconGroup.visible = true;
+    }
+    this.emitRideStatus();
+  }
+
+  private findCurrentNearestInteraction(): InteractionZone | null {
+    if (this.isRidingBike) {
+      return findNearestInteraction(this.px, this.pz, this.ridingAllowedInteractions[this.boatStop]);
+    }
+    const staticZone = findNearestInteraction(
+      this.px,
+      this.pz,
+      this.world.interactionsByStop[this.boatStop]
+    );
+    const bikeDist = Math.hypot(this.px - this.bikeX, this.pz - this.bikeZ);
+    if (bikeDist <= this.bikeZone.radius) {
+      const staticDist = staticZone
+        ? Math.hypot(this.px - staticZone.cx, this.pz - staticZone.cz)
+        : Infinity;
+      if (bikeDist < staticDist) return { ...this.bikeZone, cx: this.bikeX, cz: this.bikeZ };
+    }
+    return staticZone;
+  }
+
   public triggerNearestInteraction(): void {
     if (this.isSailing) return;
-    const zone = findNearestInteraction(this.px, this.pz, this.world.interactionsByStop[this.boatStop]);
+    const zone = this.findCurrentNearestInteraction();
     if (!zone) return;
+    if (zone.action === 'bike') {
+      this.mountBike();
+      return;
+    }
+    if (this.isRidingBike) {
+      if (zone.action === 'supplier' || zone.action === 'warehouse' || zone.action === 'pos') {
+        this.playClickAndOpenZone(zone);
+      }
+      return;
+    }
     if (zone.action === 'door' && zone.doorId) {
       if (
         zone.doorId === 'boat_doors' &&
@@ -900,11 +1174,16 @@ export class RiverMarketEngine {
       playWoodClick();
       return;
     }
+    this.playClickAndOpenZone(zone);
+  }
+
+  private playClickAndOpenZone(zone: InteractionZone): void {
     playWoodClick();
     this.callbacksRef.current.onAction(zone);
   }
 
   public setPose(pose: PlayerPose): void {
+    if (this.isRidingBike) this.dismountBike(false);
     this.px = pose.x;
     this.pz = pose.z;
     this.yaw = normalizeAngle(pose.yaw);
@@ -930,7 +1209,8 @@ export class RiverMarketEngine {
     if (this.pz >= -2.1 && this.pz <= 2.4 && Math.abs(this.px) <= 8.4) return 'dock';
     if (this.px < -5.0 && this.pz > -9.2 && this.pz < -3.2) return 'house';
     if (this.px > 4.0 && this.px < 11.2 && this.pz > -9.2 && this.pz < -3.2) return 'warehouse';
-    if (this.px > 14.0) return 'wholesaler';
+    const supplier = findSupplierAtPosition(this.px, this.pz);
+    if (supplier) return supplier;
     return 'road';
   }
 
@@ -971,7 +1251,7 @@ export class RiverMarketEngine {
     if (x > 4.0 && x < 11.0 && z > -9.0 && z < -3.4) {
       return { y: 0.2, bounds: { minX: 4.1, maxX: 10.9, minZ: -8.9, maxZ: -3.5, y: 0.2 } };
     }
-    return { y: 0.04, bounds: { minX: -34, maxX: 40, minZ: -17, maxZ: 1.0, y: 0.04 } };
+    return { y: 0.06, bounds: { minX: -94, maxX: 94, minZ: -113, maxZ: 1.0, y: 0.064 } };
   }
 
   private computeNightFactor(minuteOfDay: number, rainIntensity: number): number {
@@ -1045,7 +1325,7 @@ export class RiverMarketEngine {
     _curWater.lerp(_waterOvercast, Math.min(0.7, sw.rainIntensity * 0.65));
 
     const fogNear = THREE.MathUtils.lerp(26, 15, sw.mistFactor);
-    const fogFar = THREE.MathUtils.lerp(82, 54, sw.mistFactor);
+    const fogFar = THREE.MathUtils.lerp(96, 58, sw.mistFactor);
     this.fog.near = fogNear;
     this.fog.far = fogFar;
 
@@ -1276,9 +1556,12 @@ export class RiverMarketEngine {
       }
     }
 
-    // Advance game clock: 1 real second = 1 game minute (paused in menus, NOT paused while serving POS)
+    // Advance game clock: 1 real second = 1 game minute (riding speeds up clock with speed)
     if (this.mode === 'playing' && !this.clockPaused) {
-      this.clockAccumSec += dt;
+      const clockRate = this.isRidingBike
+        ? computeRideClockMinutesPerSecond(Math.abs(this.bikeSpeed), getBikeTopSpeedMs(this.engineTier))
+        : 1;
+      this.clockAccumSec += dt * clockRate;
       if (this.clockAccumSec >= 1.0) {
         const mins = Math.floor(this.clockAccumSec);
         this.clockAccumSec -= mins;
@@ -1330,94 +1613,172 @@ export class RiverMarketEngine {
       npc.rig.root.rotation.y = npc.yaw;
     }
 
-    // Velocity-damped player movement (suppressed briefly while crossing the river)
+    // Velocity-damped player & motorbike movement (suppressed briefly while crossing the river)
     const activeGrid = this.world.grids[this.boatStop];
-    const activeInteractions = this.world.interactionsByStop[this.boatStop];
     let targetVx = 0;
     let targetVz = 0;
     let hasMoveInput = false;
 
     if (this.mode === 'playing' && !this.panelOpen && !this.isSailing) {
-      let forward = this.touchMove.z;
-      let strafe = this.touchMove.x;
-      if (this.keys.has('w') || this.keys.has('arrowup')) forward += 1;
-      if (this.keys.has('s') || this.keys.has('arrowdown')) forward -= 1;
-      if (this.keys.has('a') || this.keys.has('arrowleft')) strafe -= 1;
-      if (this.keys.has('d') || this.keys.has('arrowright')) strafe += 1;
+      if (this.isRidingBike) {
+        let throttle = this.touchMove.z;
+        if (this.keys.has('w') || this.keys.has('arrowup')) throttle += 1;
+        if (this.keys.has('s') || this.keys.has('arrowdown')) throttle -= 1;
+        throttle = Math.max(-1, Math.min(1, throttle));
 
-      const mag = Math.hypot(forward, strafe);
-      if (mag > 0.01) {
-        hasMoveInput = true;
-        forward /= Math.max(1, mag);
-        strafe /= Math.max(1, mag);
-        const sprinting = this.keys.has('shift');
-        const speed = (sprinting ? 6.4 : 3.9) * Math.min(1, mag);
-        const fwdX = -Math.sin(this.yaw);
-        const fwdZ = -Math.cos(this.yaw);
-        const rgtX = Math.cos(this.yaw);
-        const rgtZ = -Math.sin(this.yaw);
-        targetVx = (fwdX * forward + rgtX * strafe) * speed;
-        targetVz = (fwdZ * forward + rgtZ * strafe) * speed;
-      }
+        let steerInput = -this.touchMove.x;
+        if (this.keys.has('a') || this.keys.has('arrowleft')) steerInput += 1;
+        if (this.keys.has('d') || this.keys.has('arrowright')) steerInput -= 1;
+        steerInput = Math.max(-1, Math.min(1, steerInput));
 
-      const accelLambda = hasMoveInput ? 16 : 13;
-      this.vx = dampValue(this.vx, targetVx, accelLambda, dt);
-      this.vz = dampValue(this.vz, targetVz, accelLambda, dt);
+        const topSpeed = getBikeTopSpeedMs(this.engineTier) * (this.keys.has('shift') ? 1.22 : 1);
+        if (throttle > 0.01) {
+          this.bikeSpeed = dampValue(this.bikeSpeed, topSpeed * throttle, 2.4, dt);
+        } else if (throttle < -0.01) {
+          if (this.bikeSpeed > 0.4) this.bikeSpeed = dampValue(this.bikeSpeed, 0, 6.0, dt);
+          else this.bikeSpeed = dampValue(this.bikeSpeed, -4.8, 3.0, dt);
+        } else {
+          this.bikeSpeed = dampValue(this.bikeSpeed, 0, 1.9, dt);
+        }
+        if (throttle === 0 && Math.abs(this.bikeSpeed) < 0.015) this.bikeSpeed = 0;
 
-      const speedNow = Math.hypot(this.vx, this.vz);
-      if (speedNow > 0.025) {
-        const dynamicCircles = [
-          { cx: 16.6, cz: -2.5, radius: 0.42 },
+        const speedFactor = Math.min(1, Math.abs(this.bikeSpeed) / 1.1 + (Math.abs(throttle) > 0.05 ? 0.2 : 0));
+        const turnRate = (1.95 / (1 + Math.abs(this.bikeSpeed) * 0.045)) * speedFactor;
+        this.bikeHeading = normalizeAngle(
+          this.bikeHeading + steerInput * turnRate * (this.bikeSpeed < -0.1 ? -1 : 1) * dt
+        );
+
+        const fwdX = -Math.sin(this.bikeHeading);
+        const fwdZ = -Math.cos(this.bikeHeading);
+        const bikeCircles = [
+          { cx: WHOLESALER_ATTENDANT.x, cz: WHOLESALER_ATTENDANT.z, radius: 0.42 },
           ...this.villagerNpcs
-            .filter((npc) => npc.active && distanceSq2(this.px, this.pz, npc.x, npc.z) < 144)
+            .filter((npc) => npc.active && distanceSq2(this.bikeX, this.bikeZ, npc.x, npc.z) < 144)
             .map((npc) => ({ cx: npc.x, cz: npc.z, radius: 0.4 })),
           ...this.customers.getSolidCircles(),
         ];
+        const stepX = fwdX * this.bikeSpeed * dt;
+        const stepZ = fwdZ * this.bikeSpeed * dt;
         const resolved = moveWithCollisions(
-          this.px,
-          this.pz,
-          this.vx * dt,
-          this.vz * dt,
-          0.38,
+          this.bikeX,
+          this.bikeZ,
+          stepX,
+          stepZ,
+          0.72,
           activeGrid,
           this.openDoors,
-          dynamicCircles
+          bikeCircles
         );
-        this.px = resolved.x;
-        this.pz = resolved.z;
+        const actualDx = resolved.x - this.bikeX;
+        const actualDz = resolved.z - this.bikeZ;
+        this.bikeX = Math.max(WORLD_LIMITS.minX + 0.8, Math.min(WORLD_LIMITS.maxX - 0.8, resolved.x));
+        this.bikeZ = Math.max(WORLD_LIMITS.minZ + 0.8, Math.min(WORLD_LIMITS.maxZ - 0.5, resolved.z));
+        this.px = this.bikeX;
+        this.pz = this.bikeZ;
+        this.vx = dt > 0 ? actualDx / dt : 0;
+        this.vz = dt > 0 ? actualDz / dt : 0;
+        if (resolved.collided) this.bikeSpeed *= 0.72;
+
+        this.bikeSteerVisual = dampValue(this.bikeSteerVisual, steerInput, 10, dt);
+        this.bike.frontWheel.rotation.x += (this.bikeSpeed * dt) / 0.32;
+        this.bike.rearWheel.rotation.x += (this.bikeSpeed * dt) / 0.32;
+        if (Math.abs(this.bikeSpeed) > 0.8) {
+          this.targetYaw = dampAngle(this.targetYaw, this.bikeHeading, 3.4, dt);
+        }
 
         this.poseSaveAccumSec += dt;
         if (this.poseSaveAccumSec >= 4.0) {
           this.poseSaveAccumSec = 0;
-          this.callbacksRef.current.onPoseSave(this.getPose());
+          this.callbacksRef.current.onPoseSave(this.getPose(), this.getBikePose());
+        }
+        this.rideSyncAccumSec += dt;
+        if (this.rideSyncAccumSec >= 0.12) {
+          this.rideSyncAccumSec = 0;
+          this.emitRideStatus();
         }
       } else {
-        this.vx = 0;
-        this.vz = 0;
-        const people = this.customers.getSolidCircles();
-        for (const p of people) {
-          const dx = this.px - p.cx;
-          const dz = this.pz - p.cz;
-          const minD = 0.38 + p.radius;
-          const d = Math.hypot(dx, dz);
-          if (d > 0.001 && d < minD) {
-            const push = (minD - d) * Math.min(1, dt * 10);
-            const res = moveWithCollisions(
-              this.px,
-              this.pz,
-              (dx / d) * push,
-              (dz / d) * push,
-              0.38,
-              activeGrid,
-              this.openDoors
-            );
-            this.px = res.x;
-            this.pz = res.z;
+        let forward = this.touchMove.z;
+        let strafe = this.touchMove.x;
+        if (this.keys.has('w') || this.keys.has('arrowup')) forward += 1;
+        if (this.keys.has('s') || this.keys.has('arrowdown')) forward -= 1;
+        if (this.keys.has('a') || this.keys.has('arrowleft')) strafe -= 1;
+        if (this.keys.has('d') || this.keys.has('arrowright')) strafe += 1;
+
+        const mag = Math.hypot(forward, strafe);
+        if (mag > 0.01) {
+          hasMoveInput = true;
+          forward /= Math.max(1, mag);
+          strafe /= Math.max(1, mag);
+          const sprinting = this.keys.has('shift');
+          const speed = (sprinting ? 6.4 : 3.9) * Math.min(1, mag);
+          const fwdX = -Math.sin(this.yaw);
+          const fwdZ = -Math.cos(this.yaw);
+          const rgtX = Math.cos(this.yaw);
+          const rgtZ = -Math.sin(this.yaw);
+          targetVx = (fwdX * forward + rgtX * strafe) * speed;
+          targetVz = (fwdZ * forward + rgtZ * strafe) * speed;
+        }
+
+        const accelLambda = hasMoveInput ? 16 : 13;
+        this.vx = dampValue(this.vx, targetVx, accelLambda, dt);
+        this.vz = dampValue(this.vz, targetVz, accelLambda, dt);
+
+        const speedNow = Math.hypot(this.vx, this.vz);
+        if (speedNow > 0.025) {
+          const dynamicCircles = [
+            { cx: WHOLESALER_ATTENDANT.x, cz: WHOLESALER_ATTENDANT.z, radius: 0.42 },
+            { cx: this.bikeX, cz: this.bikeZ, radius: 0.6 },
+            ...this.villagerNpcs
+              .filter((npc) => npc.active && distanceSq2(this.px, this.pz, npc.x, npc.z) < 144)
+              .map((npc) => ({ cx: npc.x, cz: npc.z, radius: 0.4 })),
+            ...this.customers.getSolidCircles(),
+          ];
+          const resolved = moveWithCollisions(
+            this.px,
+            this.pz,
+            this.vx * dt,
+            this.vz * dt,
+            0.38,
+            activeGrid,
+            this.openDoors,
+            dynamicCircles
+          );
+          this.px = resolved.x;
+          this.pz = resolved.z;
+
+          this.poseSaveAccumSec += dt;
+          if (this.poseSaveAccumSec >= 4.0) {
+            this.poseSaveAccumSec = 0;
+            this.callbacksRef.current.onPoseSave(this.getPose(), this.getBikePose());
+          }
+        } else {
+          this.vx = 0;
+          this.vz = 0;
+          const people = this.customers.getSolidCircles();
+          for (const p of people) {
+            const dx = this.px - p.cx;
+            const dz = this.pz - p.cz;
+            const minD = 0.38 + p.radius;
+            const d = Math.hypot(dx, dz);
+            if (d > 0.001 && d < minD) {
+              const push = (minD - d) * Math.min(1, dt * 10);
+              const res = moveWithCollisions(
+                this.px,
+                this.pz,
+                (dx / d) * push,
+                (dz / d) * push,
+                0.38,
+                activeGrid,
+                this.openDoors
+              );
+              this.px = res.x;
+              this.pz = res.z;
+            }
           }
         }
       }
 
-      const nearest = findNearestInteraction(this.px, this.pz, activeInteractions);
+      const nearest = this.findCurrentNearestInteraction();
       const nextId = nearest ? nearest.id : null;
       const insideBoat = this.isPlayerInsideBoat();
       if (
@@ -1445,10 +1806,26 @@ export class RiverMarketEngine {
     } else {
       this.vx = dampValue(this.vx, 0, 14, dt);
       this.vz = dampValue(this.vz, 0, 14, dt);
+      if (this.isRidingBike) this.bikeSpeed = dampValue(this.bikeSpeed, 0, 8, dt);
+    }
+
+    if (!this.isRidingBike) {
+      this.bikeSteerVisual = dampValue(this.bikeSteerVisual, 0, 10, dt);
+    }
+    this.bike.group.position.set(this.bikeX, 0.06, this.bikeZ);
+    this.bike.group.rotation.y = this.bikeHeading + Math.PI;
+    const bikeSpeedRatio = Math.min(1, Math.abs(this.bikeSpeed) / Math.max(1, getBikeTopSpeedMs(this.engineTier)));
+    this.bikeLean = dampValue(this.bikeLean, this.isRidingBike ? -this.bikeSteerVisual * 0.16 * bikeSpeedRatio : 0, 8, dt);
+    this.bike.leanGroup.rotation.z = this.bikeLean;
+    this.bike.frontWheel.rotation.y = this.bikeSteerVisual * 0.36;
+
+    if (this.beaconGroup.visible) {
+      this.beaconDiamond.rotation.y += dt * 2.2;
+      this.beaconDiamond.position.y = 7.6 + Math.sin(this.elapsed * 2.6) * 0.45;
     }
 
     const actualSpeed = Math.hypot(this.vx, this.vz);
-    this.smoothMoveSpeed = dampValue(this.smoothMoveSpeed, actualSpeed, 12, dt);
+    this.smoothMoveSpeed = dampValue(this.smoothMoveSpeed, this.isRidingBike ? 0 : actualSpeed, 12, dt);
     this.smoothBobWeight = dampValue(this.smoothBobWeight, this.smoothMoveSpeed > 0.35 ? 1 : 0, 10, dt);
     const animState: CharacterAnimState =
       this.smoothMoveSpeed > 4.9 ? 'run' : this.smoothMoveSpeed > 0.28 ? 'walk' : 'idle';
@@ -1458,7 +1835,7 @@ export class RiverMarketEngine {
     this.py = dampValue(this.py, floor.y, 14, dt);
 
     // Smooth camera (title tour vs continuous first-person <-> third-person blend with wall pull-in)
-    const targetViewBlend = this.viewMode === 'third' ? 1 : 0;
+    const targetViewBlend = this.isRidingBike ? 1 : this.viewMode === 'third' ? 1 : 0;
     if (this.snapCamera) {
       this.viewBlend = targetViewBlend;
     } else {
@@ -1495,15 +1872,21 @@ export class RiverMarketEngine {
           this.pz >= this.boatZ - 3.6 &&
           this.pz <= this.boatZ + 3.4 &&
           Math.abs(this.px) <= 6.2;
-        const anchorY = this.py + (insideBoat ? 1.52 : 1.72);
-        const desiredDist = insideBoat ? 3.1 : 4.5;
+        const anchorY = this.py + (this.isRidingBike ? 1.32 : insideBoat ? 1.52 : 1.72);
+        const desiredDist = this.isRidingBike ? 6.2 : insideBoat ? 3.1 : 4.5;
+        const shoulder = this.isRidingBike ? 0 : 0.35;
         const cosPitch = Math.cos(this.pitch);
         const rgtX = Math.cos(this.yaw);
         const rgtZ = -Math.sin(this.yaw);
-        const tx = this.px + Math.sin(this.yaw) * cosPitch * desiredDist + rgtX * 0.35;
-        const rawTy = anchorY - Math.sin(this.pitch) * desiredDist + (insideBoat ? 0.38 : 1.05);
-        const ty = insideBoat ? Math.min(2.95, Math.max(0.95, rawTy)) : Math.max(0.95, rawTy);
-        const tz = this.pz + Math.cos(this.yaw) * cosPitch * desiredDist + rgtZ * 0.35;
+        const tx = this.px + Math.sin(this.yaw) * cosPitch * desiredDist + rgtX * shoulder;
+        const rawTy =
+          anchorY - Math.sin(this.pitch) * desiredDist + (this.isRidingBike ? 1.35 : insideBoat ? 0.38 : 1.05);
+        const ty = this.isRidingBike
+          ? Math.max(1.4, rawTy)
+          : insideBoat
+          ? Math.min(2.95, Math.max(0.95, rawTy))
+          : Math.max(0.95, rawTy);
+        const tz = this.pz + Math.cos(this.yaw) * cosPitch * desiredDist + rgtZ * shoulder;
         const pulled = pullCameraFromWalls(
           this.px,
           anchorY,
@@ -1529,7 +1912,11 @@ export class RiverMarketEngine {
           _camSmoothTpPos.lerp(_camTpPos, posAlpha);
         }
 
-        _camLookAt.set(this.px + rgtX * 0.2, anchorY, this.pz + rgtZ * 0.2);
+        _camLookAt.set(
+          this.px + rgtX * (this.isRidingBike ? 0 : 0.2),
+          anchorY + (this.isRidingBike ? 0.15 : 0),
+          this.pz + rgtZ * (this.isRidingBike ? 0 : 0.2)
+        );
         _camLookMat.lookAt(_camSmoothTpPos, _camLookAt, _camUp);
         _camQuatTp.setFromRotationMatrix(_camLookMat);
 
@@ -1545,12 +1932,24 @@ export class RiverMarketEngine {
     }
 
     // Update player rigged mesh visibility, smooth facing & animation (hide when inside skull / FP)
-    this.playerFacingYaw = dampAngle(this.playerFacingYaw, this.yaw + Math.PI, 14, dt);
-    this.playerRig.root.visible = (this.mode === 'title' || this.viewBlend > 0.2) && !hidePlayerTooClose;
-    this.playerRig.root.position.set(this.px, this.py, this.pz);
-    this.playerRig.root.rotation.y = this.playerFacingYaw;
-    if (this.playerRig.root.visible) {
-      this.playerRig.updateAnimation(dt, animState, this.smoothMoveSpeed);
+    if (this.isRidingBike) {
+      this.playerFacingYaw = this.bikeHeading + Math.PI;
+      this.playerRig.root.visible = true;
+      this.playerRig.root.position.set(
+        this.bikeX + 0.18 * Math.sin(this.bikeHeading),
+        this.py + 0.26,
+        this.bikeZ + 0.18 * Math.cos(this.bikeHeading)
+      );
+      this.playerRig.root.rotation.y = this.playerFacingYaw;
+      this.playerRig.updateAnimation(dt, 'ride', Math.abs(this.bikeSpeed));
+    } else {
+      this.playerFacingYaw = dampAngle(this.playerFacingYaw, this.yaw + Math.PI, 14, dt);
+      this.playerRig.root.visible = (this.mode === 'title' || this.viewBlend > 0.2) && !hidePlayerTooClose;
+      this.playerRig.root.position.set(this.px, this.py, this.pz);
+      this.playerRig.root.rotation.y = this.playerFacingYaw;
+      if (this.playerRig.root.visible) {
+        this.playerRig.updateAnimation(dt, animState, this.smoothMoveSpeed);
+      }
     }
 
     // Update drifting clouds, diagonal sun rays, rain streaks & river ripples
@@ -1589,25 +1988,35 @@ export class RiverMarketEngine {
     // Frustum + occlusion culling for minimarket interior (plus foliage LOD)
     this.world.updateLod(this.camera, _frustum);
 
-    this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
+    if (this.isRidingBike) {
+      this.playerShadow.update(this.bikeX, this.bikeZ, 0.5, 0.6, sdx, sdz, sdy, {
+        minX: this.bikeX - 4,
+        maxX: this.bikeX + 4,
+        minZ: this.bikeZ - 4,
+        maxZ: this.bikeZ + 4,
+        y: 0.062,
+      });
+    } else {
+      this.playerShadow.update(this.px, this.pz, 0.36, 0.36, sdx, sdz, sdy, floor.bounds);
+    }
 
     let npcHigh = 0;
     let npcMed = 0;
     let npcLow = 0;
 
     // Wholesaler attendant NPC LOD animation & shadow culling
-    const vDistSq = distanceSq2(camX, camZ, 16.6, -2.5);
+    const vDistSq = distanceSq2(camX, camZ, WHOLESALER_ATTENDANT.x, WHOLESALER_ATTENDANT.z);
     this.villagerLodTier = computeLodTier(vDistSq, this.villagerLodTier);
     if (this.villagerLodTier === 0) npcHigh++;
     else if (this.villagerLodTier === 1) npcMed++;
     else npcLow++;
     if (shouldShowPlanarShadow(vDistSq, this.villagerShadow.visible)) {
-      this.villagerShadow.update(16.6, -2.5, 0.36, 0.36, sdx, sdz, sdy, {
-        minX: 12,
-        maxX: 24,
-        minZ: -10,
-        maxZ: 0.8,
-        y: 0.04,
+      this.villagerShadow.update(WHOLESALER_ATTENDANT.x, WHOLESALER_ATTENDANT.z, 0.36, 0.36, sdx, sdz, sdy, {
+        minX: 52,
+        maxX: 86,
+        minZ: -36,
+        maxZ: -15.8,
+        y: 0.06,
       });
     } else {
       this.villagerShadow.visible = false;
@@ -1709,7 +2118,7 @@ export class RiverMarketEngine {
           playWaterSplash();
           this.callbacksRef.current.onCustomerTimeout(timedOutId);
         },
-        { x: this.px, z: this.pz, radius: 0.38 },
+        { x: this.px, z: this.pz, radius: this.isRidingBike ? 0.72 : 0.38 },
         this.boatStop,
         this.boatZ,
         this.minuteOfDay,
@@ -1817,6 +2226,11 @@ export class RiverMarketEngine {
     this.boatWake.dispose();
     this.riverWildlife.dispose();
     this.helperRig.dispose();
+    this.bike.dispose();
+    this.beaconPillarGeo.dispose();
+    this.beaconDiamondGeo.dispose();
+    this.beaconPillarMat.dispose();
+    this.beaconDiamondMat.dispose();
     this.shadowBatch.dispose();
     this.water.dispose();
     this.world.dispose();

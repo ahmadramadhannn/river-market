@@ -90,14 +90,17 @@ test('broad tree trunks stay clear of river, road, dock, near-bank buildings, vi
   const nearBuildings = [
     { name: 'house', minX: -11.6, maxX: -5.4, minZ: -8.65, maxZ: -3.75 },
     { name: 'warehouse', minX: 4.0, maxX: 11.0, minZ: -8.95, maxZ: -3.45 },
-    { name: 'wholesaler', minX: 14.9, maxX: 22.1, minZ: -8.45, maxZ: -3.4 },
+    { name: 'wholesaler', minX: 64.4, maxX: 71.6, minZ: -27.65, maxZ: -22.6 },
+    { name: 'pasar', minX: -52.5, maxX: -27.5, minZ: -34.2, maxZ: -15.8 },
+    { name: 'farmer_shed', minX: -6.6, maxX: 5.0, minZ: -87.0, maxZ: -74.8 },
     { name: 'dock', minX: -8.6, maxX: 8.6, minZ: -2.45, maxZ: 1.8 },
-    { name: 'road', minX: -59, maxX: 59, minZ: -15.6, maxZ: -10.8 },
+    { name: 'road', minX: -92, maxX: 92, minZ: -15.8, maxZ: -10.6 },
+    { name: 'farm_road', minX: -3.4, maxX: 1.8, minZ: -79, maxZ: -15.8 },
     { name: 'river', minX: -70, maxX: 70, minZ: 1.2, maxZ: 20.0 },
   ];
   const palmPts: Array<[number, number]> = [
     [-29, -2.5], [-22.2, -1.5], [-14.2, -1.2], [-20.5, -16.8], [-11.5, -17.0],
-    [-3.8, -17.2], [4.6, -16.9], [13.8, -16.5], [22.5, -2.0], [30.5, -1.6], [24.5, -16.6],
+    [-4.8, -17.2], [4.6, -16.9], [13.8, -16.5], [22.5, -2.0], [30.5, -1.6], [24.5, -16.6],
     ...VILLAGE_SCENIC_BANK_PALMS.map(([x, z]) => [x, z] as [number, number]),
     ...VILLAGE_EXTRA_PALMS.map((p) => [p.x, p.z] as [number, number]),
   ];

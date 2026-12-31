@@ -5,6 +5,7 @@ export type CharacterAnimState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'ride'
   | 'paddle'
   | 'handOver'
   | 'wave'
@@ -405,6 +406,8 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
       let tKneeLX = 0;
       let tHipRX = 0;
       let tKneeRX = 0;
+      let tHipLZ = 0;
+      let tHipRZ = 0;
 
       if (state === 'idle') {
         tHipY = 0.92 + s * 0.012;
@@ -424,6 +427,23 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
         tElLX = -0.25 - Math.max(0, -s) * 0.4;
         tShRX = s * amp * 0.85;
         tElRX = -0.25 - Math.max(0, s) * 0.4;
+      } else if (state === 'ride') {
+        // Seated astride motorbike seat with hands reaching forward to handlebars
+        tHipY = 0.62;
+        tSpineX = 0.2;
+        tHeadX = -0.12;
+        tShLX = -0.88;
+        tShLZ = -0.14;
+        tElLX = -0.48;
+        tShRX = -0.88;
+        tShRZ = 0.14;
+        tElRX = -0.48;
+        tHipLX = -1.18;
+        tKneeLX = 1.24;
+        tHipRX = -1.18;
+        tKneeRX = 1.24;
+        tHipLZ = 0.24;
+        tHipRZ = -0.24;
       } else if (state === 'paddle') {
         // Seated rowing pose inside sampan boat
         tHipY = 0.56;
@@ -476,6 +496,8 @@ export function createRiggedCharacter(look: CharacterLook): RiggedCharacter {
       kneeL.rotation.x = damp(kneeL.rotation.x, tKneeLX, k, dt);
       hipR.rotation.x = damp(hipR.rotation.x, tHipRX, k, dt);
       kneeR.rotation.x = damp(kneeR.rotation.x, tKneeRX, k, dt);
+      hipL.rotation.z = damp(hipL.rotation.z, tHipLZ, k, dt);
+      hipR.rotation.z = damp(hipR.rotation.z, tHipRZ, k, dt);
     },
     dispose: () => {
       geo.dispose();

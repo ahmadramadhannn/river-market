@@ -32,7 +32,10 @@ export const WORLD_LIMITS = {
 
 export const MAIN_ROAD_Z = -13.2;
 export const FARM_ROAD_X = -0.8;
-export const MAIN_ROAD_WIDTH = 5.6;
+export const MAIN_ROAD_WIDTH = 5.2;
+export const FARM_ROAD_WIDTH = 5.2;
+/** North-south arterial farm road center X runs from main road junction to farmer counter */
+export const FARM_ROAD_MIN_Z = -80.5;
 
 export const BIKE_HOME: BikePose = { x: -3.2, z: -9.6, yaw: 0 };
 

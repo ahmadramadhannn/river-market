@@ -184,6 +184,14 @@ export interface BikePose {
   yaw: number; // World heading in radians; 0 faces -Z (north along main road toward farm)
 }
 
+export interface RideStatus {
+  riding: boolean;
+  bikeX: number;
+  bikeZ: number;
+  speedKmh: number;
+  waypointSupplier: SupplierId | null;
+}
+
 export interface PlayerPose {
   x: number;
   y: number;

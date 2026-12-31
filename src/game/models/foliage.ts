@@ -25,7 +25,7 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette, windTime?: W
     [-14.2, 0, -1.2],
     [-20.5, 0, -16.8],
     [-11.5, 0, -17.0],
-    [-3.8, 0, -17.2],
+    [-4.8, 0, -17.2],
     [4.6, 0, -16.9],
     [13.8, 0, -16.5],
     [22.5, 0, -2.0],

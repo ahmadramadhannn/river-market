@@ -14,7 +14,11 @@ import {
 import { buildMergedStaticGroup, createBox, type MovingPart, type StaticPartSpec } from './geometryMerge';
 import { buildInstancedFoliageAndProps } from './models/foliage';
 import { buildHouse } from './models/house';
-import { buildMotorbike } from './models/motorbike';
+import { buildFarmerPlace, buildPasarPlace, buildRoadSignStaticParts } from './models/supplierPlaces';
+import {
+  buildRoadsideSignColliders,
+  buildWarehouseBikeBayZone,
+} from './models/supplierPlan';
 import {
   SHOP_BOAT_POST_BOXES,
   buildShopBoat,
@@ -27,6 +31,13 @@ import { buildVillageAndDockDecals } from './models/decals';
 import { buildLaundryWindZone, createLaundryWindMaterial, type WindTimeUniform } from './wind';
 import { buildWarehouse } from './models/warehouse';
 import { buildWholesaler } from './models/wholesaler';
+import {
+  FARM_ROAD_WIDTH,
+  FARM_ROAD_X,
+  MAIN_ROAD_WIDTH,
+  MAIN_ROAD_Z,
+  SUPPLIER_WORLD,
+} from '../../shared/supplierLocations';
 import type { MaterialPalette } from './textures';
 
 export interface WorldBuild {
@@ -65,23 +76,71 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   const movingParts: MovingPart[] = [];
   const disposers: Array<() => void> = [];
 
-  // Terrain, widened river channel (z = 1.2..20.0), dock, road, opposite bank hills.
+  // Terrain, widened river channel (z = 1.2..20.0), dock, regional roads & supplier aprons.
   // Split into independently frustum-culled zones instead of one map-wide batch.
+  const FENCE_Z_N = -112.45;
+  const FENCE_X_SIDE = 94.5;
+  const perimeterRails: StaticPartSpec[] = [
+    { name: 'perimeter_rail_n_top', geometry: createBox(189.2, 0.09, 0.09), material: mat.bamboo, position: [0, 0.92, FENCE_Z_N] },
+    { name: 'perimeter_rail_n_mid', geometry: createBox(189.2, 0.09, 0.09), material: mat.bamboo, position: [0, 0.5, FENCE_Z_N] },
+    { name: 'perimeter_rail_w_top', geometry: createBox(0.09, 0.09, 112.65), material: mat.bamboo, position: [-FENCE_X_SIDE, 0.92, -56.125] },
+    { name: 'perimeter_rail_w_mid', geometry: createBox(0.09, 0.09, 112.65), material: mat.bamboo, position: [-FENCE_X_SIDE, 0.5, -56.125] },
+    { name: 'perimeter_rail_e_top', geometry: createBox(0.09, 0.09, 112.65), material: mat.bamboo, position: [FENCE_X_SIDE, 0.92, -56.125] },
+    { name: 'perimeter_rail_e_mid', geometry: createBox(0.09, 0.09, 112.65), material: mat.bamboo, position: [FENCE_X_SIDE, 0.5, -56.125] },
+  ];
   const terrainNearParts: StaticPartSpec[] = [
-    // Main village bank (z <= 1.2)
-    { name: 'bank_main', geometry: createBox(120, 1.0, 48), material: mat.grass, position: [0, -0.5, -23.0] },
+    // Main village bank extending inland to the farm & supplier belt (z <= 1.2)
+    { name: 'bank_main', geometry: createBox(196, 1.0, 115), material: mat.grass, position: [0, -0.5, -56.3] },
     // Gentle mud embankment slope to river
-    { name: 'bank_slope', geometry: createBox(120, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 0.9], rotation: [0.35, 0, 0] },
+    { name: 'bank_slope', geometry: createBox(196, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 0.9], rotation: [0.35, 0, 0] },
     // Dirt village paths connecting dock, house, warehouse, motorbike, balai, and neighbors
     { name: 'path_dock_road', geometry: createBox(3.8, 0.06, 9.2), material: mat.dirt, position: [-0.8, 0.02, -6.2] },
     { name: 'path_village_west', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [-14, 0.02, -2.5] },
     { name: 'path_village_east', geometry: createBox(26, 0.06, 2.2), material: mat.dirt, position: [14, 0.02, -2.5] },
+    ...perimeterRails,
   ];
   root.add(buildMergedStaticGroup('terrain_near_static', terrainNearParts, false));
 
+  const roadCenterDashes: StaticPartSpec[] = [];
+  for (let x = -88; x <= 88; x += 6) {
+    if (Math.abs(x - FARM_ROAD_X) < 4.5) continue;
+    roadCenterDashes.push({
+      name: `dash_main_${x}`,
+      geometry: createBox(2.2, 0.012, 0.12),
+      material: mat.plasterWarm,
+      position: [x, 0.064, MAIN_ROAD_Z],
+    });
+  }
+  for (let z = -77; z <= -20; z += 6) {
+    roadCenterDashes.push({
+      name: `dash_farm_${z}`,
+      geometry: createBox(0.12, 0.012, 2.2),
+      material: mat.plasterWarm,
+      position: [FARM_ROAD_X, 0.064, z],
+    });
+  }
+  const farmRoadLen = -15.8 - -78.9;
+  const farmRoadMidZ = (-15.8 + -78.9) / 2;
   const terrainRoadParts: StaticPartSpec[] = [
-    // Riverside village road running east-west through the kampung
-    { name: 'road_main', geometry: createBox(118, 0.08, 4.8), material: mat.asphalt, position: [0, 0.02, -13.2] },
+    // Regional asphalt roads connecting home, Local Market (west), Kebun Pak Hasan (north) & Grosir Kota (east)
+    { name: 'road_main', geometry: createBox(184, 0.08, MAIN_ROAD_WIDTH), material: mat.asphalt, position: [0, 0.02, MAIN_ROAD_Z] },
+    { name: 'road_farm', geometry: createBox(FARM_ROAD_WIDTH, 0.08, farmRoadLen), material: mat.asphalt, position: [FARM_ROAD_X, 0.02, farmRoadMidZ] },
+    { name: 'shoulder_main_n', geometry: createBox(184, 0.06, 0.5), material: mat.dirt, position: [0, 0.02, MAIN_ROAD_Z - MAIN_ROAD_WIDTH / 2 - 0.25] },
+    { name: 'shoulder_main_s', geometry: createBox(184, 0.06, 0.5), material: mat.dirt, position: [0, 0.02, MAIN_ROAD_Z + MAIN_ROAD_WIDTH / 2 + 0.25] },
+    { name: 'shoulder_farm_w', geometry: createBox(0.6, 0.06, farmRoadLen), material: mat.dirt, position: [FARM_ROAD_X - FARM_ROAD_WIDTH / 2 - 0.3, 0.02, farmRoadMidZ] },
+    { name: 'shoulder_farm_e', geometry: createBox(0.6, 0.06, farmRoadLen), material: mat.dirt, position: [FARM_ROAD_X + FARM_ROAD_WIDTH / 2 + 0.3, 0.02, farmRoadMidZ] },
+    ...roadCenterDashes,
+    // Concrete forecourt aprons (top y = 0.054, tucked 6mm below asphalt 0.06 to avoid coplanar z-fighting)
+    { name: 'apron_pasar', geometry: createBox(24, 0.11, 19.0), material: mat.concrete, position: [-40, -0.001, -24.8] },
+    { name: 'apron_farmer', geometry: createBox(14, 0.11, 11.5), material: mat.concrete, position: [-0.8, -0.001, -81.2] },
+    { name: 'apron_wholesaler', geometry: createBox(19, 0.11, 7.4), material: mat.concrete, position: [64.6, -0.001, -19.3] },
+    // Painted motorbike unloading bay beside warehouse left wall
+    { name: 'bike_bay_pad', geometry: createBox(2.3, 0.12, 5.0), material: mat.concrete, position: [2.85, 0, -6.2] },
+    { name: 'bike_bay_stripe_l', geometry: createBox(0.1, 0.012, 4.4), material: mat.awningAmber, position: [1.95, 0.064, -6.2] },
+    { name: 'bike_bay_stripe_r', geometry: createBox(0.1, 0.012, 4.4), material: mat.awningAmber, position: [3.75, 0.064, -6.2] },
+    { name: 'bike_bay_stripe_n', geometry: createBox(1.9, 0.012, 0.1), material: mat.awningAmber, position: [2.85, 0.064, -8.3] },
+    { name: 'bike_bay_stripe_s', geometry: createBox(1.9, 0.012, 0.1), material: mat.awningAmber, position: [2.85, 0.064, -4.1] },
+    ...buildRoadSignStaticParts(mat),
   ];
   root.add(buildMergedStaticGroup('terrain_road_static', terrainRoadParts, false));
 
@@ -97,11 +156,16 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
 
   const terrainFarParts: StaticPartSpec[] = [
     // Opposite riverbank (z >= 20.0) — deep enough for the full Halte Desa Seberang community (z up to 47)
-    { name: 'bank_far', geometry: createBox(140, 1.2, 58), material: mat.grass, position: [0, -0.45, 49.0] },
-    { name: 'bank_far_slope', geometry: createBox(140, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 20.2], rotation: [-0.35, 0, 0] },
+    { name: 'bank_far', geometry: createBox(196, 1.2, 58), material: mat.grass, position: [0, -0.45, 49.0] },
+    { name: 'bank_far_slope', geometry: createBox(196, 0.45, 2.2), material: mat.dirt, position: [0, -0.25, 20.2], rotation: [-0.35, 0, 0] },
     { name: 'hill_far_1', geometry: createBox(34, 4.8, 18), material: mat.grass, position: [-30, 2.0, 72], rotation: [0, 0.2, 0] },
     { name: 'hill_far_2', geometry: createBox(38, 5.8, 20), material: mat.grass, position: [22, 2.5, 74], rotation: [0, -0.18, 0] },
     { name: 'hill_far_3', geometry: createBox(30, 4.2, 16), material: mat.grass, position: [-4, 1.8, 76], rotation: [0, 0.08, 0] },
+    // Distant northern inland hills beyond the farm belt fence
+    { name: 'hill_north_1', geometry: createBox(72, 9.5, 26), material: mat.grass, position: [-52, 3.4, -126], rotation: [0, 0.12, 0] },
+    { name: 'hill_north_2', geometry: createBox(84, 11.0, 28), material: mat.grass, position: [28, 4.0, -128], rotation: [0, -0.1, 0] },
+    { name: 'hill_north_3', geometry: createBox(54, 7.8, 22), material: mat.grass, position: [-92, 2.8, -122], rotation: [0, -0.2, 0] },
+    { name: 'hill_north_4', geometry: createBox(60, 8.4, 24), material: mat.grass, position: [90, 3.0, -123], rotation: [0, 0.18, 0] },
   ];
   root.add(buildMergedStaticGroup('terrain_far_static', terrainFarParts, false));
 
@@ -114,17 +178,26 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     h: 1.6,
     d: 0.28,
   }));
+  const perimeterPostBoxes: InstancedBoxSpec[] = [];
+  for (let x = -93; x <= 93.01; x += 6) {
+    perimeterPostBoxes.push({ x, y: 0.55, z: FENCE_Z_N, w: 0.14, h: 1.1, d: 0.14 });
+  }
+  for (let z = -111; z <= -0.4; z += 6) {
+    perimeterPostBoxes.push({ x: -FENCE_X_SIDE, y: 0.55, z, w: 0.14, h: 1.1, d: 0.14 });
+    perimeterPostBoxes.push({ x: FENCE_X_SIDE, y: 0.55, z, w: 0.14, h: 1.1, d: 0.14 });
+  }
 
-  // Shared riverbank & dock edge water colliders
+  // Shared riverbank, dock edge water & regional world perimeter colliders
   const baseColliders: WorldCollider[] = [
-    { id: 'river_left', label: 'River edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: -50, maxX: -8.35, minZ: 0.75, maxZ: 2.8, minY: 0, maxY: 1.5 } },
-    { id: 'river_right', label: 'River edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: 8.35, maxX: 50, minZ: 0.75, maxZ: 2.8, minY: 0, maxY: 1.5 } },
+    { id: 'river_left', label: 'River edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: -96, maxX: -8.35, minZ: 0.75, maxZ: 2.8, minY: 0, maxY: 1.5 } },
+    { id: 'river_right', label: 'River edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: 8.35, maxX: 96, minZ: 0.75, maxZ: 2.8, minY: 0, maxY: 1.5 } },
     { id: 'dock_edge_l', label: 'Dock water edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: -8.4, maxX: -1.96, minZ: 1.72, maxZ: 2.45, minY: 0, maxY: 1.5 } },
     { id: 'dock_edge_r', label: 'Dock water edge', solid: true, tag: 'water', shape: { kind: 'aabb', minX: 1.96, maxX: 8.4, minZ: 1.72, maxZ: 2.45, minY: 0, maxY: 1.5 } },
-    // Outer soft world perimeter along village road & ends
-    { id: 'bound_north', label: 'Village boundary', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -42, maxX: 42, minZ: -17.5, maxZ: -16.0, minY: 0, maxY: 2.5 } },
-    { id: 'bound_west', label: 'Village boundary', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -32, maxX: -30.8, minZ: -18, maxZ: 2.5, minY: 0, maxY: 2.5 } },
-    { id: 'bound_east', label: 'Village boundary', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: 38, maxX: 39.2, minZ: -18, maxZ: 2.5, minY: 0, maxY: 2.5 } },
+    // Outer world perimeter bamboo fence line (around inland supplier belt)
+    { id: 'bound_north', label: 'Regional boundary fence', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -96, maxX: 96, minZ: -113.2, maxZ: -111.9, minY: 0, maxY: 2.5 } },
+    { id: 'bound_west', label: 'Regional boundary fence', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: -95.5, maxX: -94.0, minZ: -113.2, maxZ: 2.8, minY: 0, maxY: 2.5 } },
+    { id: 'bound_east', label: 'Regional boundary fence', solid: true, tag: 'wall', shape: { kind: 'aabb', minX: 94.0, maxX: 95.5, minZ: -113.2, maxZ: 2.8, minY: 0, maxY: 2.5 } },
+    ...buildRoadsideSignColliders(),
   ];
   for (const c of baseColliders) {
     dockGrid.add(c);
@@ -162,12 +235,13 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     action: 'sail',
   });
 
-  // Landside interactive buildings
+  // Landside interactive buildings & physical supplier compounds
   const landModels = [
     buildHouse(mat, -8.5, 0, -6.2),
     buildWarehouse(mat, 7.5, 0, -6.2),
-    buildMotorbike(mat, -0.8, 0, -9.6),
-    buildWholesaler(mat, 18.5, 0, -5.8),
+    buildWholesaler(mat, SUPPLIER_WORLD.wholesaler.center.x, 0, SUPPLIER_WORLD.wholesaler.center.z),
+    buildPasarPlace(mat),
+    buildFarmerPlace(mat),
   ];
 
   for (const m of landModels) {
@@ -182,6 +256,10 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
     });
     m.movingParts.forEach((mp) => movingParts.push(mp));
     if (m.dispose) disposers.push(m.dispose);
+  }
+  for (const z of [buildWarehouseBikeBayZone()]) {
+    dockInteractions.push(z);
+    villageInteractions.push(z);
   }
 
   // Surrounding Indonesian riverside village + opposite-bank Village Stop Pier (Halte Desa Seberang)
@@ -312,7 +390,8 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
       'house_static',
       'warehouse_static',
       'wholesaler_static',
-      'motorbike_static',
+      'pasar_static',
+      'farmer_static',
     ],
     worldOccluders,
     bakedAtlas
@@ -334,7 +413,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   // Repeated timber dockside/village posts in one InstancedMesh (posts, stilts, pilings, lamps)
   const worldPosts = buildInstancedAtlasBoxes(
     'world_posts_instanced',
-    [...dockPilings, ...village.postBoxes],
+    [...dockPilings, ...perimeterPostBoxes, ...village.postBoxes],
     mat.teakDark,
     bakedAtlas,
     worldOccluders,
