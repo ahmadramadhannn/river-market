@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  BikePose,
   BoatStop,
   ClockHint,
   CustomerKind,
@@ -44,8 +45,19 @@ export function useGameMutations() {
   };
 
   const purchase = useMutation({
-    mutationFn: (payload: { supplierId: SupplierId; items: Array<{ productId: string; packs: number }> }) =>
-      apiRequest<GameStateSnapshot>('/purchase', { method: 'POST', body: JSON.stringify(payload) }),
+    mutationFn: (payload: {
+      supplierId: SupplierId;
+      items: Array<{ productId: string; packs: number }>;
+      pose?: Partial<PlayerPose>;
+      bikePose?: Partial<BikePose>;
+      clock?: ClockHint;
+    }) => apiRequest<GameStateSnapshot>('/purchase', { method: 'POST', body: JSON.stringify(payload) }),
+    onSuccess: setSnapshot,
+  });
+
+  const unloadBike = useMutation({
+    mutationFn: (payload: { pose?: Partial<PlayerPose>; bikePose?: Partial<BikePose>; clock?: ClockHint } = {}) =>
+      apiRequest<GameStateSnapshot>('/bike/unload', { method: 'POST', body: JSON.stringify(payload) }),
     onSuccess: setSnapshot,
   });
 
@@ -178,6 +190,7 @@ export function useGameMutations() {
 
   return {
     purchase,
+    unloadBike,
     travel,
     sail,
     transfer,
@@ -198,6 +211,7 @@ export function useGameMutations() {
 
 export async function savePoseKeepalive(payload: {
   pose?: PlayerPose;
+  bikePose?: BikePose;
   advanceMinutes?: number;
   day?: number;
   minuteOfDay?: number;

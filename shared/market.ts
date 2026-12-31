@@ -216,7 +216,7 @@ export function computeRestockSuggestions(
   const suggestions: Array<RestockSuggestion & { score: number }> = [];
 
   for (const p of PRODUCTS) {
-    const st = counts[p.id] ?? { warehouse: 0, boat: 0, total: 0, earliestExpiry: null };
+    const st = counts[p.id] ?? { warehouse: 0, boat: 0, bike: 0, total: 0, earliestExpiry: null };
     const isVisitItem = VISIT_PRIORITY_SET.has(p.id);
     const demandBoost = forecast.demandMultipliers[p.category] ?? 1;
     const targetBoat = Math.max(

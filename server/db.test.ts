@@ -4,20 +4,71 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getMarketContextKey } from '../shared/calendar';
+import { SUPPLIER_WORLD, WAREHOUSE_BIKE_BAY } from '../shared/supplierLocations';
+import { DatabaseSync } from 'node:sqlite';
 import { RiverMarketDB } from './db';
 
-test('SQLite transaction flow: purchase -> load -> sale -> void -> rest spoilage', () => {
+const wsSite = SUPPLIER_WORLD.wholesaler;
+const wsShopPose = {
+  x: wsSite.counter.x,
+  y: 0.02,
+  z: wsSite.counter.z,
+  yaw: 0,
+  pitch: 0,
+  viewMode: 'third' as const,
+  area: 'wholesaler' as const,
+};
+const wsBikePose = { x: wsSite.counter.x + 1.5, z: wsSite.counter.z - 1, yaw: 0.3 };
+const whUnloadPose = {
+  x: WAREHOUSE_BIKE_BAY.x,
+  y: 0.02,
+  z: WAREHOUSE_BIKE_BAY.z,
+  yaw: 0,
+  pitch: 0,
+  viewMode: 'third' as const,
+  area: 'warehouse' as const,
+};
+const whUnloadBikePose = { x: 3.0, z: -6.2, yaw: 0.5 };
+
+test('SQLite transaction flow: purchase on motorbike -> unload at warehouse -> load -> sale -> void -> rest spoilage', () => {
   const db = new RiverMarketDB(':memory:');
   try {
     const initial = db.getState();
     const startCash = initial.cash;
+    const warehouseMieSeed = initial.batches
+      .filter((b) => b.productId === 'mie' && b.location === 'warehouse')
+      .reduce((s, b) => s + b.quantity, 0);
 
-    // Purchase 1 pack of instant noodles from wholesaler (10 units @ Rp 2.700 = Rp 27.000)
+    // Purchase 1 pack of instant noodles at physical City Wholesaler counter into bike cargo
     const afterBuy = db.purchaseStock({
       supplierId: 'wholesaler',
       items: [{ productId: 'mie', packs: 1 }],
+      pose: wsShopPose,
+      bikePose: wsBikePose,
     });
     assert.equal(afterBuy.cash, startCash - 27000);
+    assert.equal(
+      afterBuy.batches.filter((b) => b.productId === 'mie' && b.location === 'warehouse').reduce((s, b) => s + b.quantity, 0),
+      warehouseMieSeed
+    );
+    assert.equal(
+      afterBuy.batches.filter((b) => b.productId === 'mie' && b.location === 'bike').reduce((s, b) => s + b.quantity, 0),
+      10
+    );
+
+    // Warehouse stock did not receive bike cargo: loading warehouse mie + bike mie cannot all come from warehouse
+    const whMieCount = afterBuy.batches
+      .filter((b) => b.productId === 'mie' && b.location === 'warehouse')
+      .reduce((s, b) => s + b.quantity, 0);
+    assert.equal(whMieCount, warehouseMieSeed);
+
+    // Ride back to warehouse and unload bike into warehouse
+    const afterUnload = db.unloadBikeCargo({ pose: whUnloadPose, bikePose: whUnloadBikePose });
+    assert.equal(afterUnload.batches.filter((b) => b.location === 'bike').length, 0);
+    assert.equal(
+      afterUnload.batches.filter((b) => b.productId === 'mie' && b.location === 'warehouse').reduce((s, b) => s + b.quantity, 0),
+      warehouseMieSeed + 10
+    );
 
     // Load 2 noodles onto boat
     const afterLoad = db.transferStock({
@@ -563,3 +614,189 @@ test('helper hiring/duty switching, goal claiming, and dynamic Day 2+ pricing wo
   }
 });
 
+
+test('physical supplier shopping enforces presence, bike cargo capacity, proximity unload, and spoilage', () => {
+  const db = new RiverMarketDB(':memory:');
+  try {
+    const pasar = SUPPLIER_WORLD.pasar;
+    const pasarPose = {
+      x: pasar.counter.x,
+      y: 0.02,
+      z: pasar.counter.z,
+      yaw: 0,
+      pitch: 0,
+      viewMode: 'third' as const,
+      area: 'pasar' as const,
+    };
+    const pasarBike = { x: pasar.counter.x + 2, z: pasar.counter.z + 1, yaw: 0 };
+
+    // Remote purchase from default dock pose is rejected
+    assert.throws(
+      () => db.purchaseStock({ supplierId: 'pasar', items: [{ productId: 'kangkung', packs: 2 }] }),
+      /must be standing at the Local Market counter/
+    );
+
+    // Standing at farmer counter cannot buy pasar-exclusive assortment (and wrong supplier pose rejected)
+    assert.throws(
+      () =>
+        db.purchaseStock({
+          supplierId: 'wholesaler',
+          items: [{ productId: 'mie', packs: 1 }],
+          pose: pasarPose,
+          bikePose: pasarBike,
+        }),
+      /City Wholesaler counter/
+    );
+
+    // Cold order larger than bike cooler (11 es_kelapa packs > 10 slots) is rejected atomically
+    assert.throws(
+      () =>
+        db.purchaseStock({
+          supplierId: 'pasar',
+          items: [{ productId: 'es_kelapa', packs: 11 }],
+          pose: pasarPose,
+          bikePose: pasarBike,
+        }),
+      /Motorbike cooler bag is full/
+    );
+
+    // Bike parked far away from supplier cannot be loaded remotely
+    assert.throws(
+      () =>
+        db.purchaseStock({
+          supplierId: 'pasar',
+          items: [{ productId: 'kangkung', packs: 2 }],
+          pose: pasarPose,
+          bikePose: { x: -3.2, z: -9.6, yaw: 0 },
+        }),
+      /motorbike is too far away/
+    );
+
+    // Valid pasar purchase: 8 kangkung (shelf life 1d) + 4 es_kelapa (cold 4 slots)
+    const bought = db.purchaseStock({
+      supplierId: 'pasar',
+      items: [
+        { productId: 'kangkung', packs: 8 },
+        { productId: 'es_kelapa', packs: 4 },
+      ],
+      pose: pasarPose,
+      bikePose: pasarBike,
+    });
+    assert.equal(bought.bikePose.x, pasarBike.x);
+    assert.equal(bought.bikeCargoCap, 24);
+    assert.equal(bought.bikeCoolerCap, 10);
+    assert.equal(bought.batches.filter((b) => b.location === 'bike').reduce((s, b) => s + b.quantity, 0), 12);
+
+    // Unload rejected when player/bike are still at market
+    assert.throws(
+      () => db.unloadBikeCargo({ pose: pasarPose, bikePose: pasarBike }),
+      /warehouse loading bay/
+    );
+    assert.throws(
+      () =>
+        db.unloadBikeCargo({
+          pose: whUnloadPose,
+          bikePose: { x: -40, z: -18.8, yaw: 0 },
+        }),
+      /Park your motorbike next to the warehouse/
+    );
+
+    // Dry goods fit, but freezer load can fail if warehouse freezer capacity is exceeded
+    const freezerUsedBefore = bought.batches
+      .filter((b) => b.location === 'warehouse' && b.productId.startsWith('es_'))
+      .reduce((s, b) => s + b.quantity, 0);
+    assert.ok(freezerUsedBefore + 4 <= bought.warehouseFreezerCap || bought.warehouseFreezerCap < 20);
+
+    // Fresh kangkung shelf life 1d is usable through Day 2 and spoils when Day 3 starts; es_kelapa survives
+    db.rest('next_day');
+    const rested = db.rest('next_day');
+    assert.equal(rested.snapshot.day, 3);
+    assert.ok(rested.spoiledUnits >= 8);
+    const kangkungSpoil = rested.snapshot.ledger.find(
+      (l) => l.type === 'spoil' && l.productId === 'kangkung' && l.location === 'bike'
+    );
+    assert.ok(kangkungSpoil);
+    assert.equal(rested.snapshot.batches.filter((b) => b.location === 'bike' && b.productId === 'kangkung').length, 0);
+    const bikeColdLeft = rested.snapshot.batches.filter((b) => b.location === 'bike' && b.productId === 'es_kelapa');
+    assert.equal(bikeColdLeft.reduce((s, b) => s + b.quantity, 0), 4);
+
+    // Ride home, unload remaining cold goods into warehouse
+    const unloaded = db.unloadBikeCargo({ pose: whUnloadPose, bikePose: whUnloadBikePose });
+    assert.equal(unloaded.batches.filter((b) => b.location === 'bike').length, 0);
+
+    // Wide world pose bounds + new area ids persist
+    const farPose = db.savePoseAndClock({
+      pose: { ...pasarPose, x: -78.5, z: -96.2, area: 'farmer' },
+      bikePose: { x: -77.8, z: -95.1, yaw: 1.2 },
+    });
+    assert.equal(farPose.pose.x, -78.5);
+    assert.equal(farPose.pose.z, -96.2);
+    assert.equal(farPose.pose.area, 'farmer');
+    assert.equal(farPose.bikePose.x, -77.8);
+  } finally {
+    db.close();
+  }
+});
+
+test('opening a legacy SQLite database migrates batches CHECK constraint and bike columns without losing stock', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rm-bike-mig-'));
+  const file = path.join(tmpDir, 'legacy.sqlite');
+  try {
+    // Create a legacy-schema DB file (old CHECK excludes 'bike', no bike_x/z/yaw columns)
+    const raw = new DatabaseSync(file);
+    raw.exec(`
+      CREATE TABLE game_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        day INTEGER NOT NULL, minute_of_day INTEGER NOT NULL, cash INTEGER NOT NULL, reputation INTEGER NOT NULL,
+        graphics_quality TEXT NOT NULL, render_scale INTEGER NOT NULL DEFAULT 100,
+        warehouse_freezer_cap INTEGER NOT NULL, boat_cargo_cap INTEGER NOT NULL, boat_cooler_cap INTEGER NOT NULL,
+        cargo_tier INTEGER NOT NULL DEFAULT 1, cooler_tier INTEGER NOT NULL DEFAULT 1, engine_tier INTEGER NOT NULL DEFAULT 1,
+        pos_x REAL NOT NULL, pos_y REAL NOT NULL, pos_z REAL NOT NULL, yaw REAL NOT NULL, pitch REAL NOT NULL,
+        view_mode TEXT NOT NULL, area TEXT NOT NULL, boat_stop TEXT NOT NULL DEFAULT 'dock',
+        shop_close_context TEXT NOT NULL DEFAULT '', helper_hired INTEGER NOT NULL DEFAULT 0,
+        helper_duty TEXT NOT NULL DEFAULT 'restock', receipt_seq INTEGER NOT NULL
+      );
+      INSERT INTO game_state (
+        id, day, minute_of_day, cash, reputation, graphics_quality, render_scale,
+        warehouse_freezer_cap, boat_cargo_cap, boat_cooler_cap, pos_x, pos_y, pos_z, yaw, pitch, view_mode, area, receipt_seq
+      ) VALUES (1, 2, 400, 999999, 50, 'high', 100, 20, 64, 12, 0, 0, -1.35, 3.14, 0, 'first', 'dock', 1);
+      CREATE TABLE batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id TEXT NOT NULL,
+        location TEXT NOT NULL CHECK (location IN ('warehouse', 'boat')),
+        quantity INTEGER NOT NULL CHECK (quantity >= 0),
+        unit_cost INTEGER NOT NULL CHECK (unit_cost >= 0),
+        purchased_day INTEGER NOT NULL, expiry_day INTEGER, supplier_id TEXT NOT NULL
+      );
+      INSERT INTO batches (product_id, location, quantity, unit_cost, purchased_day, expiry_day, supplier_id)
+        VALUES ('mie', 'warehouse', 7, 2700, 1, NULL, 'wholesaler');
+    `);
+    raw.close();
+
+    const migrated = new RiverMarketDB(file);
+    try {
+      const s = migrated.getState();
+      assert.equal(s.cash, 999999);
+      assert.equal(s.bikePose.x, -3.2);
+      const mie = s.batches.find((b) => b.productId === 'mie');
+      assert.equal(mie?.quantity, 7);
+      assert.equal(mie?.id, 1);
+
+      // Buying now writes location 'bike' with id continuing after migrated max(id)
+      const bought = migrated.purchaseStock({
+        supplierId: 'wholesaler',
+        items: [{ productId: 'mie', packs: 1 }],
+        pose: wsShopPose,
+        bikePose: wsBikePose,
+      });
+      const bikeMie = bought.batches.find((b) => b.location === 'bike' && b.productId === 'mie');
+      assert.ok(bikeMie);
+      assert.ok(bikeMie.id > 1);
+      assert.equal(bikeMie.quantity, 10);
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

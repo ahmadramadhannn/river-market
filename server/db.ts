@@ -39,7 +39,20 @@ import {
   getDefaultPricingMap,
   getPurchaseQuote,
 } from '../shared/rules';
-import { getNextUpgradeLevel, getUpgradeLevel, UPGRADE_TRACKS } from '../shared/upgrades';
+import {
+  getBikeCargoCap,
+  getBikeCoolerCap,
+  getNextUpgradeLevel,
+  getUpgradeLevel,
+  UPGRADE_TRACKS,
+} from '../shared/upgrades';
+import {
+  BIKE_HOME,
+  isNearSupplierCounter,
+  isNearWarehouseBikeBay,
+  SUPPLIER_WORLD,
+  WORLD_LIMITS,
+} from '../shared/supplierLocations';
 import { clampRenderScalePercent, normalizeRenderScale } from '../shared/renderScale';
 import { computeGoals, HELPER_HIRE_COST } from '../shared/goals';
 import { getMarketForecast } from '../shared/market';
@@ -48,6 +61,7 @@ import {
   VILLAGE_VISIT_MISSED_REP_PENALTY,
 } from '../shared/villageVisit';
 import type {
+  BikePose,
   BoatStop,
   ClockHint,
   CustomerKind,
@@ -115,6 +129,9 @@ export class RiverMarketDB {
         pos_z REAL NOT NULL,
         yaw REAL NOT NULL,
         pitch REAL NOT NULL,
+        bike_x REAL NOT NULL DEFAULT -3.2,
+        bike_z REAL NOT NULL DEFAULT -9.6,
+        bike_yaw REAL NOT NULL DEFAULT 0,
         view_mode TEXT NOT NULL,
         area TEXT NOT NULL,
         boat_stop TEXT NOT NULL DEFAULT 'dock',
@@ -133,7 +150,7 @@ export class RiverMarketDB {
       CREATE TABLE IF NOT EXISTS batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id TEXT NOT NULL,
-        location TEXT NOT NULL CHECK (location IN ('warehouse', 'boat')),
+        location TEXT NOT NULL CHECK (location IN ('warehouse', 'boat', 'bike')),
         quantity INTEGER NOT NULL CHECK (quantity >= 0),
         unit_cost INTEGER NOT NULL CHECK (unit_cost >= 0),
         purchased_day INTEGER NOT NULL,
@@ -233,9 +250,40 @@ export class RiverMarketDB {
     if (!colNames.has('helper_duty')) {
       this.db.exec("ALTER TABLE game_state ADD COLUMN helper_duty TEXT NOT NULL DEFAULT 'restock';");
     }
+    if (!colNames.has('bike_x')) {
+      this.db.exec(`ALTER TABLE game_state ADD COLUMN bike_x REAL NOT NULL DEFAULT ${BIKE_HOME.x};`);
+    }
+    if (!colNames.has('bike_z')) {
+      this.db.exec(`ALTER TABLE game_state ADD COLUMN bike_z REAL NOT NULL DEFAULT ${BIKE_HOME.z};`);
+    }
+    if (!colNames.has('bike_yaw')) {
+      this.db.exec(`ALTER TABLE game_state ADD COLUMN bike_yaw REAL NOT NULL DEFAULT ${BIKE_HOME.yaw};`);
+    }
     const saleCols = this.db.prepare('PRAGMA table_info(sales);').all() as Array<Record<string, unknown>>;
     if (!new Set(saleCols.map((c) => String(c.name))).has('village_visit_id')) {
       this.db.exec('ALTER TABLE sales ADD COLUMN village_visit_id INTEGER;');
+    }
+
+    const batchSchema = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'batches'")
+      .get() as { sql?: string } | undefined;
+    if (batchSchema?.sql && !batchSchema.sql.includes("'bike'")) {
+      this.db.exec(`
+        CREATE TABLE batches_with_bike (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          product_id TEXT NOT NULL,
+          location TEXT NOT NULL CHECK (location IN ('warehouse', 'boat', 'bike')),
+          quantity INTEGER NOT NULL CHECK (quantity >= 0),
+          unit_cost INTEGER NOT NULL CHECK (unit_cost >= 0),
+          purchased_day INTEGER NOT NULL,
+          expiry_day INTEGER,
+          supplier_id TEXT NOT NULL
+        );
+        INSERT INTO batches_with_bike (id, product_id, location, quantity, unit_cost, purchased_day, expiry_day, supplier_id)
+          SELECT id, product_id, location, quantity, unit_cost, purchased_day, expiry_day, supplier_id FROM batches;
+        DROP TABLE batches;
+        ALTER TABLE batches_with_bike RENAME TO batches;
+      `);
     }
   }
 
@@ -276,8 +324,9 @@ export class RiverMarketDB {
             id, day, minute_of_day, cash, reputation, graphics_quality,
             warehouse_freezer_cap, boat_cargo_cap, boat_cooler_cap,
             cargo_tier, cooler_tier, engine_tier,
-            pos_x, pos_y, pos_z, yaw, pitch, view_mode, area, boat_stop, receipt_seq
-          ) VALUES (1, ?, ?, ?, ?, 'high', ?, ?, ?, 1, 1, 1, 0, 0, -1.35, ?, -0.06, 'first', 'dock', 'dock', 1)`
+            pos_x, pos_y, pos_z, yaw, pitch, view_mode, area, boat_stop, receipt_seq,
+            bike_x, bike_z, bike_yaw
+          ) VALUES (1, ?, ?, ?, ?, 'high', ?, ?, ?, 1, 1, 1, 0, 0, -1.35, ?, -0.06, 'first', 'dock', 'dock', 1, ?, ?, ?)`
         )
         .run(
           DEFAULT_START_DAY,
@@ -287,7 +336,10 @@ export class RiverMarketDB {
           DEFAULT_WAREHOUSE_FREEZER_CAP,
           DEFAULT_BOAT_CARGO_CAP,
           DEFAULT_BOAT_COOLER_CAP,
-          Math.PI
+          Math.PI,
+          BIKE_HOME.x,
+          BIKE_HOME.z,
+          BIKE_HOME.yaw
         );
 
       const insertBatch = this.db.prepare(
@@ -374,7 +426,7 @@ export class RiverMarketDB {
     return rows.map((r) => ({
       id: Number(r.id),
       productId: String(r.product_id),
-      location: String(r.location) as 'warehouse' | 'boat',
+      location: String(r.location) as StockBatch['location'],
       quantity: Number(r.quantity),
       unitCost: Number(r.unit_cost),
       purchasedDay: Number(r.purchased_day),
@@ -704,6 +756,7 @@ export class RiverMarketDB {
     const helperDuty: HelperDuty =
       helperDutyRaw === 'serve' || helperDutyRaw === 'off' ? helperDutyRaw : 'restock';
 
+    const engineTier = Number(row.engine_tier ?? 1);
     return {
       day,
       minuteOfDay,
@@ -714,9 +767,11 @@ export class RiverMarketDB {
       warehouseFreezerCap: Number(row.warehouse_freezer_cap),
       boatCargoCap: Number(row.boat_cargo_cap),
       boatCoolerCap: Number(row.boat_cooler_cap),
+      bikeCargoCap: getBikeCargoCap(engineTier),
+      bikeCoolerCap: getBikeCoolerCap(engineTier),
       cargoTier: Number(row.cargo_tier ?? 1),
       coolerTier: Number(row.cooler_tier ?? 1),
-      engineTier: Number(row.engine_tier ?? 1),
+      engineTier,
       pricing,
       pose: {
         x: Number(row.pos_x),
@@ -726,6 +781,11 @@ export class RiverMarketDB {
         pitch: Number(row.pitch),
         viewMode: String(row.view_mode) as 'first' | 'third',
         area: String(row.area) as PlaceId,
+      },
+      bikePose: {
+        x: Number(row.bike_x ?? BIKE_HOME.x),
+        z: Number(row.bike_z ?? BIKE_HOME.z),
+        yaw: Number(row.bike_yaw ?? BIKE_HOME.yaw),
       },
       batches,
       sales,
@@ -756,8 +816,46 @@ export class RiverMarketDB {
     return this.getSnapshotInternal();
   }
 
+  private applyLivePosition(pose?: Partial<PlayerPose>, bikePose?: Partial<BikePose>): void {
+    const row = this.getStateRow();
+    const p = pose ?? {};
+    const x = typeof p.x === 'number' && Number.isFinite(p.x)
+      ? Math.max(WORLD_LIMITS.minX, Math.min(WORLD_LIMITS.maxX, p.x))
+      : Number(row.pos_x);
+    const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(-2, Math.min(10, p.y)) : Number(row.pos_y);
+    const z = typeof p.z === 'number' && Number.isFinite(p.z)
+      ? Math.max(WORLD_LIMITS.minZ - 2, Math.min(60, p.z))
+      : Number(row.pos_z);
+    const yaw = typeof p.yaw === 'number' && Number.isFinite(p.yaw) ? p.yaw : Number(row.yaw);
+    const pitch = typeof p.pitch === 'number' && Number.isFinite(p.pitch) ? Math.max(-1.3, Math.min(1.3, p.pitch)) : Number(row.pitch);
+    const viewMode = p.viewMode === 'first' || p.viewMode === 'third' ? p.viewMode : String(row.view_mode);
+    const validAreas: PlaceId[] = ['boat', 'dock', 'village', 'warehouse', 'house', 'road', 'wholesaler', 'pasar', 'farmer'];
+    const area = p.area && validAreas.includes(p.area) ? p.area : String(row.area);
+
+    this.db
+      .prepare(
+        `UPDATE game_state
+         SET pos_x = ?, pos_y = ?, pos_z = ?, yaw = ?, pitch = ?, view_mode = ?, area = ?
+         WHERE id = 1`
+      )
+      .run(x, y, z, yaw, pitch, viewMode, area);
+
+    const b = bikePose ?? {};
+    const bx = typeof b.x === 'number' && Number.isFinite(b.x)
+      ? Math.max(WORLD_LIMITS.minX, Math.min(WORLD_LIMITS.maxX, b.x))
+      : Number(row.bike_x ?? BIKE_HOME.x);
+    const bz = typeof b.z === 'number' && Number.isFinite(b.z)
+      ? Math.max(WORLD_LIMITS.minZ - 2, Math.min(60, b.z))
+      : Number(row.bike_z ?? BIKE_HOME.z);
+    const byaw = typeof b.yaw === 'number' && Number.isFinite(b.yaw) ? b.yaw : Number(row.bike_yaw ?? 0);
+    this.db
+      .prepare('UPDATE game_state SET bike_x = ?, bike_z = ?, bike_yaw = ? WHERE id = 1')
+      .run(bx, bz, byaw);
+  }
+
   public savePoseAndClock(input: {
     pose?: Partial<PlayerPose>;
+    bikePose?: Partial<BikePose>;
     advanceMinutes?: number;
     day?: number;
     minuteOfDay?: number;
@@ -801,23 +899,10 @@ export class RiverMarketDB {
         this.processVillageVisitsForInterval(startDay, startMin, day, minuteOfDay, boatStop);
       }
 
-      const p = input.pose ?? {};
-      const x = typeof p.x === 'number' && Number.isFinite(p.x) ? Math.max(-60, Math.min(60, p.x)) : Number(row.pos_x);
-      const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(-2, Math.min(10, p.y)) : Number(row.pos_y);
-      const z = typeof p.z === 'number' && Number.isFinite(p.z) ? Math.max(-60, Math.min(60, p.z)) : Number(row.pos_z);
-      const yaw = typeof p.yaw === 'number' && Number.isFinite(p.yaw) ? p.yaw : Number(row.yaw);
-      const pitch = typeof p.pitch === 'number' && Number.isFinite(p.pitch) ? Math.max(-1.3, Math.min(1.3, p.pitch)) : Number(row.pitch);
-      const viewMode = p.viewMode === 'first' || p.viewMode === 'third' ? p.viewMode : String(row.view_mode);
-      const validAreas: PlaceId[] = ['boat', 'dock', 'village', 'warehouse', 'house', 'road', 'wholesaler'];
-      const area = p.area && validAreas.includes(p.area) ? p.area : String(row.area);
-
+      this.applyLivePosition(input.pose, input.bikePose);
       this.db
-        .prepare(
-          `UPDATE game_state
-           SET day = ?, minute_of_day = ?, pos_x = ?, pos_y = ?, pos_z = ?, yaw = ?, pitch = ?, view_mode = ?, area = ?
-           WHERE id = 1`
-        )
-        .run(day, minuteOfDay, x, y, z, yaw, pitch, viewMode, area);
+        .prepare('UPDATE game_state SET day = ?, minute_of_day = ? WHERE id = 1')
+        .run(day, minuteOfDay);
 
       return this.getSnapshotInternal();
     });
@@ -851,6 +936,9 @@ export class RiverMarketDB {
   public purchaseStock(input: {
     supplierId: SupplierId;
     items: Array<{ productId: string; packs: number }>;
+    pose?: Partial<PlayerPose>;
+    bikePose?: Partial<BikePose>;
+    clock?: ClockHint;
   }): GameStateSnapshot {
     return this.withTransaction(() => {
       const supplier = SUPPLIERS[input.supplierId];
@@ -859,13 +947,32 @@ export class RiverMarketDB {
         throw new GameError('Select at least one item to buy.');
       }
 
+      this.applyClockHint(input.clock);
+      this.applyLivePosition(input.pose, input.bikePose);
+
       const row = this.getStateRow();
+      const px = Number(row.pos_x);
+      const pz = Number(row.pos_z);
+      const site = SUPPLIER_WORLD[input.supplierId];
+      if (!isNearSupplierCounter(input.supplierId, px, pz)) {
+        throw new GameError(
+          `You must be standing at the ${supplier.name} counter (${site.signTitle}) to buy there. Ride your motorbike there first.`
+        );
+      }
+      const bikeDistance = Math.hypot(Number(row.bike_x) - site.counter.x, Number(row.bike_z) - site.counter.z);
+      if (bikeDistance > site.bikeMaxDistance) {
+        throw new GameError('Your motorbike is too far away to load cargo onto it. Park it near the supplier first.');
+      }
+
       const day = Number(row.day);
       const minuteOfDay = Number(row.minute_of_day);
       const cash = Number(row.cash);
-      const freezerCap = Number(row.warehouse_freezer_cap);
+      const engineTier = Number(row.engine_tier ?? 1);
+      const bikeCargoCap = getBikeCargoCap(engineTier);
+      const bikeCoolerCap = getBikeCoolerCap(engineTier);
       const currentBatches = this.getBatchesInternal();
-      let usedFreezer = computeUsedSlots(currentBatches, 'warehouse', true);
+      let usedDry = computeUsedSlots(currentBatches, 'bike', false);
+      let usedCold = computeUsedSlots(currentBatches, 'bike', true);
 
       let totalCost = 0;
       const quotes = input.items.map((item) => {
@@ -878,13 +985,19 @@ export class RiverMarketDB {
 
       for (const q of quotes) {
         totalCost += q.totalCost;
-        if (q.needsCold) {
-          usedFreezer += q.slotsNeeded;
-        }
+        if (q.needsCold) usedCold += q.slotsNeeded;
+        else usedDry += q.slotsNeeded;
       }
 
-      if (usedFreezer > freezerCap) {
-        throw new GameError(`Not enough warehouse freezer space (${freezerCap} slots max).`);
+      if (usedDry > bikeCargoCap) {
+        throw new GameError(
+          `Motorbike rear rack is full (${usedDry}/${bikeCargoCap} dry slots after order). Unload at your warehouse first.`
+        );
+      }
+      if (usedCold > bikeCoolerCap) {
+        throw new GameError(
+          `Motorbike cooler bag is full (${usedCold}/${bikeCoolerCap} cold slots after order). Unload at your warehouse first.`
+        );
       }
       if (totalCost > cash) {
         throw new GameError('Not enough Rupiah cash for this order.');
@@ -894,11 +1007,11 @@ export class RiverMarketDB {
 
       const insertBatch = this.db.prepare(
         `INSERT INTO batches (product_id, location, quantity, unit_cost, purchased_day, expiry_day, supplier_id)
-         VALUES (?, 'warehouse', ?, ?, ?, ?, ?)`
+         VALUES (?, 'bike', ?, ?, ?, ?, ?)`
       );
       const insertLedger = this.db.prepare(
         `INSERT INTO ledger (day, minute_of_day, type, product_id, location, quantity_delta, unit_cost, total_value, ref_id, note)
-         VALUES (?, ?, 'purchase', ?, 'warehouse', ?, ?, ?, ?, ?)`
+         VALUES (?, ?, 'purchase', ?, 'bike', ?, ?, ?, ?, ?)`
       );
 
       for (const q of quotes) {
@@ -920,7 +1033,81 @@ export class RiverMarketDB {
           q.unitCost,
           q.totalCost,
           `BATCH-${batchId}`,
-          `Bought from ${supplier.name}`
+          `Bought from ${supplier.name} · loaded on motorbike`
+        );
+      }
+
+      return this.getSnapshotInternal();
+    });
+  }
+
+  public unloadBikeCargo(input: {
+    pose?: Partial<PlayerPose>;
+    bikePose?: Partial<BikePose>;
+    clock?: ClockHint;
+  } = {}): GameStateSnapshot {
+    return this.withTransaction(() => {
+      this.applyClockHint(input.clock);
+      this.applyLivePosition(input.pose, input.bikePose);
+      const row = this.getStateRow();
+
+      if (!isNearWarehouseBikeBay(Number(row.pos_x), Number(row.pos_z), false)) {
+        throw new GameError('Stand at your warehouse loading bay (front of the warehouse) to unload your motorbike.');
+      }
+      if (!isNearWarehouseBikeBay(Number(row.bike_x), Number(row.bike_z), true)) {
+        throw new GameError('Park your motorbike next to the warehouse loading bay before unloading its cargo.');
+      }
+
+      const allBatches = this.getBatchesInternal();
+      const bikeBatches = allBatches.filter((b) => b.location === 'bike' && b.quantity > 0);
+      if (bikeBatches.length === 0) {
+        throw new GameError('Your motorbike cargo is empty — buy goods at a supplier first.');
+      }
+
+      let coldSlotsToAdd = 0;
+      for (const b of bikeBatches) {
+        const product = PRODUCT_MAP[b.productId];
+        if (product?.needsCold) coldSlotsToAdd += b.quantity * product.slots;
+      }
+      const usedFreezer = computeUsedSlots(allBatches, 'warehouse', true);
+      const freezerCap = Number(row.warehouse_freezer_cap);
+      if (usedFreezer + coldSlotsToAdd > freezerCap) {
+        throw new GameError(
+          `Warehouse freezer is too small for this load (${usedFreezer}/${freezerCap} used, needs +${coldSlotsToAdd}). Sell or clear freezer stock first.`
+        );
+      }
+
+      const day = Number(row.day);
+      const minuteOfDay = Number(row.minute_of_day);
+      const zeroStmt = this.db.prepare('UPDATE batches SET quantity = 0 WHERE id = ?');
+      const insStmt = this.db.prepare(
+        `INSERT INTO batches (product_id, location, quantity, unit_cost, purchased_day, expiry_day, supplier_id)
+         VALUES (?, 'warehouse', ?, ?, ?, ?, ?)`
+      );
+      const ledgerStmt = this.db.prepare(
+        `INSERT INTO ledger (day, minute_of_day, type, product_id, location, quantity_delta, unit_cost, total_value, ref_id, note)
+         VALUES (?, ?, 'unload', ?, 'both', ?, ?, ?, ?, ?)`
+      );
+
+      for (const b of bikeBatches) {
+        zeroStmt.run(b.id);
+        const ins = insStmt.run(
+          b.productId,
+          b.quantity,
+          b.unitCost,
+          b.purchasedDay,
+          b.expiryDay,
+          b.supplierId
+        );
+        ledgerStmt.run(
+          day,
+          minuteOfDay,
+          b.productId,
+          -b.quantity,
+          b.unitCost,
+          b.quantity * b.unitCost,
+          `BATCH-${Number(ins.lastInsertRowid)}`,
+          'Unloaded from motorbike to warehouse'
         );
       }
 

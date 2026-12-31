@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { GameError, RiverMarketDB } from './db';
 import type {
+  BikePose,
   BoatStop,
   ClockHint,
   CustomerKind,
@@ -35,6 +36,7 @@ export function createApiApp(db: RiverMarketDB) {
   api.post('/save-pose', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       pose?: Partial<PlayerPose>;
+      bikePose?: Partial<BikePose>;
       advanceMinutes?: number;
       day?: number;
       minuteOfDay?: number;
@@ -55,8 +57,20 @@ export function createApiApp(db: RiverMarketDB) {
     const body = (await c.req.json().catch(() => ({}))) as {
       supplierId: SupplierId;
       items: Array<{ productId: string; packs: number }>;
+      pose?: Partial<PlayerPose>;
+      bikePose?: Partial<BikePose>;
+      clock?: ClockHint;
     };
     return c.json(db.purchaseStock(body));
+  });
+
+  api.post('/bike/unload', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      pose?: Partial<PlayerPose>;
+      bikePose?: Partial<BikePose>;
+      clock?: ClockHint;
+    };
+    return c.json(db.unloadBikeCargo(body));
   });
 
   api.post('/travel', async (c) => {

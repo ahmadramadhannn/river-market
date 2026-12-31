@@ -34,14 +34,14 @@ export const SUPPLIERS: Record<SupplierId, SupplierDef> = {
     id: 'wholesaler',
     name: 'City Wholesaler',
     subtitle: 'Grosir Kota',
-    tripMinutes: 35,
+    tripMinutes: 25,
     description: 'Packaged goods in cartons at the lowest price per unit. Longer motorbike trip.',
   },
   farmer: {
     id: 'farmer',
     name: 'Local Farmer',
     subtitle: 'Kebun Pak Hasan',
-    tripMinutes: 25,
+    tripMinutes: 23, // Reference ride minutes at stock motorbike top speed
     description: 'Fresh fruit, vegetables, and milled rice directly from the farm. Longest shelf life.',
   },
 };

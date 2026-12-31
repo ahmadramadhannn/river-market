@@ -132,7 +132,7 @@ function getDynamicSupplierMult(day: number, supplierId: SupplierId): number {
 
 export function computeUsedSlots(
   batches: StockBatch[],
-  location: 'warehouse' | 'boat',
+  location: 'warehouse' | 'boat' | 'bike',
   coldOnly: boolean
 ): number {
   let used = 0;
@@ -167,7 +167,7 @@ export interface BatchAllocation {
 export function allocateFEFO(
   batches: StockBatch[],
   productId: string,
-  location: 'warehouse' | 'boat',
+  location: 'warehouse' | 'boat' | 'bike',
   quantityNeeded: number
 ): BatchAllocation[] {
   const needed = assertPositiveInt(quantityNeeded, 'quantity');
@@ -243,17 +243,18 @@ export function calculateCartTotals(
   };
 }
 
-export function getProductStockCounts(batches: StockBatch[]): Record<string, { warehouse: number; boat: number; total: number; earliestExpiry: number | null }> {
-  const result: Record<string, { warehouse: number; boat: number; total: number; earliestExpiry: number | null }> = {};
+export function getProductStockCounts(batches: StockBatch[]): Record<string, { warehouse: number; boat: number; bike: number; total: number; earliestExpiry: number | null }> {
+  const result: Record<string, { warehouse: number; boat: number; bike: number; total: number; earliestExpiry: number | null }> = {};
   for (const p of PRODUCTS) {
-    result[p.id] = { warehouse: 0, boat: 0, total: 0, earliestExpiry: null };
+    result[p.id] = { warehouse: 0, boat: 0, bike: 0, total: 0, earliestExpiry: null };
   }
   for (const b of batches) {
     if (b.quantity <= 0) continue;
     const entry = result[b.productId];
     if (!entry) continue;
     if (b.location === 'warehouse') entry.warehouse += b.quantity;
-    else entry.boat += b.quantity;
+    else if (b.location === 'boat') entry.boat += b.quantity;
+    else entry.bike += b.quantity;
     entry.total += b.quantity;
     if (b.expiryDay !== null && (entry.earliestExpiry === null || b.expiryDay < entry.earliestExpiry)) {
       entry.earliestExpiry = b.expiryDay;

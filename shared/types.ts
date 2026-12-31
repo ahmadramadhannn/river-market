@@ -16,7 +16,7 @@ export type BoatStop = 'dock' | 'village';
 
 export type CustomerKind = 'boat' | 'village_kid' | 'village_family';
 
-export type PlaceId = 'boat' | 'dock' | 'warehouse' | 'house' | 'road' | 'wholesaler' | 'village';
+export type PlaceId = 'boat' | 'dock' | 'warehouse' | 'house' | 'road' | 'wholesaler' | 'pasar' | 'farmer' | 'village';
 
 export type PaymentMethod = 'cash' | 'qris';
 
@@ -116,7 +116,7 @@ export interface SupplierDef {
 export interface StockBatch {
   id: number;
   productId: string;
-  location: 'warehouse' | 'boat';
+  location: 'warehouse' | 'boat' | 'bike';
   quantity: number;
   unitCost: number; // Whole Rupiah
   purchasedDay: number;
@@ -130,7 +130,7 @@ export interface LedgerEntry {
   minuteOfDay: number;
   type: MovementType;
   productId: string;
-  location: 'warehouse' | 'boat' | 'both';
+  location: 'warehouse' | 'boat' | 'bike' | 'both';
   quantityDelta: number;
   unitCost: number;
   totalValue: number;
@@ -176,6 +176,12 @@ export interface DailyReport {
   purchasesTotal: number;
   writeOffCost: number;
   spoiledBreakdown: Array<{ productId: string; name: string; quantity: number; cost: number }>;
+}
+
+export interface BikePose {
+  x: number;
+  z: number;
+  yaw: number; // World heading in radians; 0 faces -Z (north along main road toward farm)
 }
 
 export interface PlayerPose {
@@ -244,11 +250,14 @@ export interface GameStateSnapshot {
   warehouseFreezerCap: number;
   boatCargoCap: number;
   boatCoolerCap: number;
+  bikeCargoCap: number;
+  bikeCoolerCap: number;
   cargoTier: number;
   coolerTier: number;
   engineTier: number;
   pricing: Record<string, ProductPricing>;
   pose: PlayerPose;
+  bikePose: BikePose;
   batches: StockBatch[];
   sales: SaleRecord[];
   ledger: LedgerEntry[];

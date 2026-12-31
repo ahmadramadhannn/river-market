@@ -1,3 +1,5 @@
+import type { SupplierId } from './types';
+
 export type ColliderShape =
   | {
       kind: 'aabb';
@@ -35,8 +37,9 @@ export interface InteractionZone {
   cx: number;
   cz: number;
   radius: number;
-  action: 'pos' | 'warehouse' | 'house' | 'travel' | 'door' | 'lift' | 'sail';
+  action: 'pos' | 'warehouse' | 'house' | 'travel' | 'bike' | 'supplier' | 'door' | 'lift' | 'sail';
   doorId?: string;
+  supplierId?: SupplierId;
 }
 
 export class SpatialGrid {
