@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getCurrentVillageRoute, getVillageVisitPhase } from '../../shared/calendar';
 import { PRODUCTS } from '../../shared/catalog';
-import { resolveBoatOverlap, resolveCircleVsCircle } from '../../shared/collision';
+import {
+  moveWithCollisions,
+  resolveBoatOverlap,
+  resolveCircleVsCircle,
+  type SpatialGrid,
+} from '../../shared/collision';
 import { dampAngle, dampValue } from '../../shared/math';
 import {
   computeLodTier,
@@ -118,6 +123,8 @@ const QUEUE_LOCAL: Array<[number, number]> = [
   [4.15, 1.55],
   [2.45, 1.55],
 ];
+
+const EMPTY_OPEN_DOORS = new Set<string>();
 
 export class CustomerManager {
   private readonly mat: MaterialPalette;
@@ -650,7 +657,9 @@ export class CustomerManager {
     minuteOfDay = 480,
     day = 1,
     camX = 0,
-    camZ = BOAT_DOCK_Z
+    camZ = BOAT_DOCK_Z,
+    collisionGrid?: SpatialGrid,
+    openDoorIds: ReadonlySet<string> = EMPTY_OPEN_DOORS
   ): void {
     // At Home Dock, paddle-boat shoppers arrive during selling sessions.
     // At Halte Desa Seberang, boatless families & kids walk to the landing stage and queue on land
@@ -772,11 +781,10 @@ export class CustomerManager {
             targetWalkSpeed = c.kind === 'village_kid' ? 1.85 : 1.65;
             c.walkSpeed = dampValue(c.walkSpeed, targetWalkSpeed, 8.5, dt);
             const step = Math.min(dist, c.walkSpeed * dt);
-            c.x += (dx / dist) * step;
-            c.z += (dz / dist) * step;
+            this.moveWalker(c, (dx / dist) * step, (dz / dist) * step, collisionGrid, openDoorIds);
             c.yaw = Math.atan2(dx, dz);
             c.reaction = 'walk';
-            this.separateWalkers(c, i, dt, playerPos);
+            this.separateWalkers(c, i, dt, playerPos, collisionGrid, openDoorIds);
           } else {
             c.waypoints.shift();
             if (c.waypoints.length > 0) {
@@ -798,7 +806,7 @@ export class CustomerManager {
           c.reactionTimer -= dt;
           if (c.reactionTimer <= 0) c.reaction = 'idle';
         }
-        this.separateWalkers(c, i, dt, playerPos);
+        this.separateWalkers(c, i, dt, playerPos, collisionGrid, openDoorIds);
         if (!isClockPaused) {
           const patienceDrainMult = this.helperServeBonus ? 0.65 : 1.0;
           c.data.patience = Math.max(0, c.data.patience - (dt * patienceDrainMult) / c.data.maxPatienceSeconds);
@@ -822,11 +830,10 @@ export class CustomerManager {
             targetWalkSpeed = c.kind === 'village_kid' ? 2.0 : 1.85;
             c.walkSpeed = dampValue(c.walkSpeed, targetWalkSpeed, 8.5, dt);
             const step = Math.min(dist, c.walkSpeed * dt);
-            c.x += (dx / dist) * step;
-            c.z += (dz / dist) * step;
+            this.moveWalker(c, (dx / dist) * step, (dz / dist) * step, collisionGrid, openDoorIds);
             c.yaw = Math.atan2(dx, dz);
             c.reaction = 'walk';
-            this.separateWalkers(c, i, dt, playerPos);
+            this.separateWalkers(c, i, dt, playerPos, collisionGrid, openDoorIds);
           } else {
             c.waypoints.shift();
           }
@@ -971,11 +978,30 @@ export class CustomerManager {
     }
   }
 
+  private moveWalker(
+    c: SimCustomer,
+    dx: number,
+    dz: number,
+    collisionGrid?: SpatialGrid,
+    openDoorIds: ReadonlySet<string> = EMPTY_OPEN_DOORS
+  ): void {
+    if (c.kind !== 'boat' || !collisionGrid) {
+      c.x += dx;
+      c.z += dz;
+      return;
+    }
+    const moved = moveWithCollisions(c.x, c.z, dx, dz, 0.38, collisionGrid, openDoorIds);
+    c.x = moved.x;
+    c.z = moved.z;
+  }
+
   private separateWalkers(
     c: SimCustomer,
     selfIdx: number,
     dt: number,
-    playerPos?: { x: number; z: number; radius: number }
+    playerPos?: { x: number; z: number; radius: number },
+    collisionGrid?: SpatialGrid,
+    openDoorIds: ReadonlySet<string> = EMPTY_OPEN_DOORS
   ): void {
     const minDist = 0.84;
     for (let j = 0; j < this.customers.length; j++) {
@@ -990,8 +1016,7 @@ export class CustomerManager {
       });
       if (separation.hit) {
         const push = Math.min(1, dt * 6) * 0.5;
-        c.x += (separation.x - c.x) * push;
-        c.z += (separation.z - c.z) * push;
+        this.moveWalker(c, (separation.x - c.x) * push, (separation.z - c.z) * push, collisionGrid, openDoorIds);
       }
     }
     if (playerPos) {
@@ -1004,8 +1029,7 @@ export class CustomerManager {
       });
       if (separation.hit) {
         const push = Math.min(1, dt * 10);
-        c.x += (separation.x - c.x) * push;
-        c.z += (separation.z - c.z) * push;
+        this.moveWalker(c, (separation.x - c.x) * push, (separation.z - c.z) * push, collisionGrid, openDoorIds);
       }
     }
   }

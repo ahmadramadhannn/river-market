@@ -2123,7 +2123,9 @@ export class RiverMarketEngine {
         this.minuteOfDay,
         this.day,
         camX,
-        camZ
+        camZ,
+        this.world.grids[this.boatStop],
+        this.openDoors
       );
     }
 
