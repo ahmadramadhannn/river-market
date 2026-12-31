@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BOAT_DOCK_Z, BOAT_VILLAGE_Z, getCurrentVillageRoute, getVillageVisitPhase } from '../../shared/calendar';
 import { PRODUCTS } from '../../shared/catalog';
-import { resolveBoatOverlap } from '../../shared/collision';
+import { resolveBoatOverlap, resolveCircleVsCircle } from '../../shared/collision';
 import { dampAngle, dampValue } from '../../shared/math';
 import {
   computeLodTier,
@@ -982,24 +982,30 @@ export class CustomerManager {
       if (j === selfIdx) continue;
       const o = this.customers[j];
       if (o.inBoat) continue;
-      const dx = c.x - o.x;
-      const dz = c.z - o.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 0.001 && d < minDist) {
-        const push = (minDist - d) * Math.min(1, dt * 6);
-        c.x += (dx / d) * push * 0.5;
-        c.z += (dz / d) * push * 0.5;
+      const separation = resolveCircleVsCircle(c.x, c.z, minDist / 2, {
+        kind: 'circle',
+        cx: o.x,
+        cz: o.z,
+        radius: minDist / 2,
+      });
+      if (separation.hit) {
+        const push = Math.min(1, dt * 6) * 0.5;
+        c.x += (separation.x - c.x) * push;
+        c.z += (separation.z - c.z) * push;
       }
     }
     if (playerPos) {
-      const pMin = playerPos.radius + (c.kind === 'village_kid' ? 0.3 : 0.38);
-      const dx = c.x - playerPos.x;
-      const dz = c.z - playerPos.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 0.001 && d < pMin) {
-        const push = (pMin - d) * Math.min(1, dt * 10);
-        c.x += (dx / d) * push;
-        c.z += (dz / d) * push;
+      const radius = c.kind === 'village_kid' ? 0.3 : 0.38;
+      const separation = resolveCircleVsCircle(c.x, c.z, radius, {
+        kind: 'circle',
+        cx: playerPos.x,
+        cz: playerPos.z,
+        radius: playerPos.radius,
+      });
+      if (separation.hit) {
+        const push = Math.min(1, dt * 10);
+        c.x += (separation.x - c.x) * push;
+        c.z += (separation.z - c.z) * push;
       }
     }
   }

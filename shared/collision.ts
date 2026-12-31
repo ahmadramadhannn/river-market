@@ -158,7 +158,7 @@ function resolveCircleVsAABB(
   return { x: px, z: box.maxZ + radius, hit: true };
 }
 
-function resolveCircleVsCircle(
+export function resolveCircleVsCircle(
   px: number,
   pz: number,
   radius: number,

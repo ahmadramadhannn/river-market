@@ -12,6 +12,7 @@ import {
   findNearestInteraction,
   moveWithCollisions,
   pullCameraFromWalls,
+  resolveCircleVsCircle,
   type InteractionZone,
 } from '../../shared/collision';
 import { dampAngle, dampValue, normalizeAngle, smoothstep01 } from '../../shared/math';
@@ -1752,17 +1753,19 @@ export class RiverMarketEngine {
           this.vz = 0;
           const people = this.customers.getSolidCircles();
           for (const p of people) {
-            const dx = this.px - p.cx;
-            const dz = this.pz - p.cz;
-            const minD = 0.38 + p.radius;
-            const d = Math.hypot(dx, dz);
-            if (d > 0.001 && d < minD) {
-              const push = (minD - d) * Math.min(1, dt * 10);
+            const separation = resolveCircleVsCircle(this.px, this.pz, 0.38, {
+              kind: 'circle',
+              cx: p.cx,
+              cz: p.cz,
+              radius: p.radius,
+            });
+            if (separation.hit) {
+              const push = Math.min(1, dt * 10);
               const res = moveWithCollisions(
                 this.px,
                 this.pz,
-                (dx / d) * push,
-                (dz / d) * push,
+                (separation.x - this.px) * push,
+                (separation.z - this.pz) * push,
                 0.38,
                 activeGrid,
                 this.openDoors
