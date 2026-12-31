@@ -279,6 +279,17 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
         opacity: 0.22,
         kind: 'ellipse',
       });
+    } else if (c.id.startsWith('broad_tree_')) {
+      // Soft wide canopy shadow ellipse beneath each broad tree (0 extra draw calls)
+      shadowCasters.push({
+        minX: c.shape.cx - 3.1,
+        maxX: c.shape.cx + 3.1,
+        minZ: c.shape.cz - 2.9,
+        maxZ: c.shape.cz + 2.9,
+        height: 4.8,
+        opacity: 0.26,
+        kind: 'ellipse',
+      });
     }
   }
 

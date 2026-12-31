@@ -3,6 +3,7 @@ import type { WorldCollider } from '../../../shared/collision';
 import { freezeStaticObject } from '../baking';
 import type { MaterialPalette } from '../textures';
 import { applyPalmFrondWind, applyReedWind, type WindTimeUniform } from '../wind';
+import { buildInstancedBroadTrees } from './broadTrees';
 import { VILLAGE_EXTRA_PALMS, VILLAGE_SCENIC_BANK_PALMS } from './villagePlan';
 
 export interface FoliageBuild {
@@ -178,6 +179,11 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette, windTime?: W
     });
   });
 
+  // Seeded fractal broad trees (3 merged designs, instanced per spatial zone, trunk collision only)
+  const broadTrees = buildInstancedBroadTrees();
+  group.add(broadTrees.group);
+  colliders.push(...broadTrees.colliders);
+
   return {
     group,
     colliders,
@@ -186,6 +192,7 @@ export function buildInstancedFoliageAndProps(mat: MaterialPalette, windTime?: W
       frondGeo.dispose();
       reedGeo.dispose();
       crateGeo.dispose();
+      broadTrees.dispose();
     },
   };
 }

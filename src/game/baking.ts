@@ -312,7 +312,14 @@ export function bakeStaticZonesWithAo(
       const atlasTile = atlas?.tiles.get(mat);
 
       if (atlas && atlasTile) {
-        applyBakedVertexAo(geo, occluders, 0.02, 0.9, 0.56);
+        applyBakedVertexAo(
+          geo,
+          occluders,
+          0.02,
+          0.9,
+          0.56,
+          mat instanceof THREE.MeshStandardMaterial ? mat.color : undefined
+        );
         applyAtlasAttributes(geo, atlasTile);
         targetMat = atlas.material;
         keepColor = true;
@@ -543,7 +550,14 @@ export function bakeVertexAoOntoGroup(
     if (atlas && atlasTile) {
       relMat.multiplyMatrices(groupInv, child.matrixWorld);
       const geo = normalizeForBake(child.geometry, relMat);
-      applyBakedVertexAo(geo, occluders, floorY, 0.72, 0.64);
+      applyBakedVertexAo(
+        geo,
+        occluders,
+        floorY,
+        0.72,
+        0.64,
+        mat instanceof THREE.MeshStandardMaterial ? mat.color : undefined
+      );
       applyAtlasAttributes(geo, atlasTile);
       atlasGeos.push(geo);
       toRemove.push({ parent: child.parent, child });

@@ -1,6 +1,17 @@
 import * as THREE from 'three';
 import { computeAtlasTileRect, type AtlasTileRect } from '../../shared/baking';
 import { DECAL_KINDS, DECAL_TILE_INDICES, DECAL_TILE_ROUGHNESS, type DecalKind } from './models/decalPlan';
+import {
+  WORLD_ATLAS_COLORS,
+  WORLD_ATLAS_GRID,
+  WORLD_ATLAS_PADDING,
+  WORLD_ATLAS_SEED,
+  WORLD_ATLAS_SIZE,
+  WORLD_ATLAS_TILE_INDICES,
+  createAtlasPrng,
+  deriveTileSeed,
+  getWorldAtlasTileRect,
+} from './proceduralAtlas';
 
 export interface AtlasTileInfo {
   u0: number;
@@ -60,26 +71,14 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [c, ctx];
 }
 
-function finalizeTexture(
-  canvas: HTMLCanvasElement,
-  repeatX: number,
-  repeatY: number,
-  maxAniso: number
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  tex.generateMipmaps = true;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = Math.min(8, maxAniso);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createWoodTexture(base: string, line: string, knot: string, planks = 6): HTMLCanvasElement {
+function createWoodTexture(
+  base: string,
+  line: string,
+  knot: string,
+  planks: number,
+  seed: number
+): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
   const [c, ctx] = makeCanvas(256, 256);
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 256, 256);
@@ -88,80 +87,176 @@ function createWoodTexture(base: string, line: string, knot: string, planks = 6)
     const y = i * h;
     ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)';
     ctx.fillRect(0, y, 256, h);
+    // Subtle seeded per-plank warmth variation keeping exact base hue
+    const shade = (rand() - 0.5) * 0.08;
+    ctx.fillStyle = shade > 0 ? `rgba(255,244,224,${shade.toFixed(3)})` : `rgba(28,16,8,${(-shade).toFixed(3)})`;
+    ctx.fillRect(0, y, 256, h);
+
+    // Horizontal plank seam + faint vertical butt joint
     ctx.fillStyle = line;
     ctx.fillRect(0, y, 256, 2);
-    // Grain streaks
+    if (rand() > 0.35) {
+      const jx = Math.floor(40 + rand() * 176);
+      ctx.fillRect(jx, y, 1.5, h);
+    }
+
+    // Seeded wood grain streaks
     ctx.strokeStyle = 'rgba(0,0,0,0.08)';
     ctx.lineWidth = 1;
     for (let g = 0; g < 6; g++) {
       ctx.beginPath();
-      const gy = y + 5 + g * (h / 7);
+      const gy = y + 5 + g * (h / 7) + (rand() - 0.5) * 2;
+      const w1 = (rand() - 0.5) * 5;
+      const w2 = (rand() - 0.5) * 5;
       ctx.moveTo(0, gy);
-      ctx.bezierCurveTo(85, gy + (g % 2 === 0 ? 2 : -2), 170, gy - 2, 256, gy);
+      ctx.bezierCurveTo(85, gy + w1, 170, gy + w2, 256, gy);
       ctx.stroke();
     }
+
     // Occasional knot
-    ctx.fillStyle = knot;
-    ctx.beginPath();
-    ctx.ellipse(((i * 67 + 40) % 210) + 20, y + h * 0.5, 5, 2.5, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (rand() > 0.25) {
+      ctx.fillStyle = knot;
+      ctx.beginPath();
+      ctx.ellipse(22 + rand() * 212, y + h * (0.3 + rand() * 0.4), 4 + rand() * 3, 2 + rand() * 1.4, (rand() - 0.5) * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   return c;
 }
 
-function createBambooTexture(): HTMLCanvasElement {
-  const [c, ctx] = makeCanvas(128, 128);
-  ctx.fillStyle = '#c8aa74';
-  ctx.fillRect(0, 0, 128, 128);
-  const step = 16;
-  for (let y = 0; y < 128; y += step) {
-    for (let x = 0; x < 128; x += step) {
+function createBrickTexture(seed: number): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
+  const { mortar, shades } = WORLD_ATLAS_COLORS.brick;
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = mortar;
+  ctx.fillRect(0, 0, 256, 256);
+
+  const rows = 8;
+  const cols = 4;
+  const rowH = 256 / rows;
+  const colW = 256 / cols;
+  const gap = 2;
+
+  for (let r = 0; r < rows; r++) {
+    const offset = r % 2 === 0 ? 0 : colW * 0.5;
+    for (let col = -1; col <= cols; col++) {
+      const bx = col * colW + offset;
+      const by = r * rowH;
+      ctx.fillStyle = shades[Math.floor(rand() * shades.length)];
+      ctx.fillRect(bx + gap * 0.5, by + gap * 0.5, colW - gap, rowH - gap);
+
+      // Faint top highlight + bottom shadow for tactile masonry
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(bx + gap * 0.5, by + gap * 0.5, colW - gap, 2);
+      ctx.fillStyle = 'rgba(90,78,66,0.08)';
+      ctx.fillRect(bx + gap * 0.5, by + rowH - gap * 0.5 - 2, colW - gap, 2);
+
+      // Tiny seeded surface specks
+      for (let s = 0; s < 3; s++) {
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(90,78,66,0.06)' : 'rgba(255,255,255,0.14)';
+        ctx.fillRect(bx + 4 + rand() * (colW - 10), by + 4 + rand() * (rowH - 10), 2 + rand() * 3, 1.5);
+      }
+    }
+  }
+  return c;
+}
+
+function createBambooTexture(seed: number): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
+  const { base, light, dark, seam } = WORLD_ATLAS_COLORS.bamboo;
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, 256, 256);
+  const step = 32;
+  for (let y = 0; y < 256; y += step) {
+    for (let x = 0; x < 256; x += step) {
       const alt = ((x + y) / step) % 2 === 0;
-      ctx.fillStyle = alt ? '#d5b984' : '#b89861';
+      ctx.fillStyle = alt ? light : dark;
       ctx.fillRect(x + 1, y + 1, step - 2, step - 2);
-      ctx.strokeStyle = 'rgba(72,49,21,0.3)';
+
+      // Woven bamboo fiber direction (horizontal vs vertical alternating slats)
+      ctx.strokeStyle = 'rgba(72,49,21,0.14)';
+      ctx.lineWidth = 1;
+      for (let k = 0; k < 4; k++) {
+        ctx.beginPath();
+        if (alt) {
+          const fy = y + 4 + k * 7 + (rand() - 0.5) * 1.2;
+          ctx.moveTo(x + 2, fy);
+          ctx.lineTo(x + step - 2, fy);
+        } else {
+          const fx = x + 4 + k * 7 + (rand() - 0.5) * 1.2;
+          ctx.moveTo(fx, y + 2);
+          ctx.lineTo(fx, y + step - 2);
+        }
+        ctx.stroke();
+      }
+
+      // Subtle under-weave crease shading
+      ctx.fillStyle = `rgba(72,49,21,${(0.08 + rand() * 0.05).toFixed(3)})`;
+      if (alt) {
+        ctx.fillRect(x + 1, y + 1, 3, step - 2);
+        ctx.fillRect(x + step - 4, y + 1, 3, step - 2);
+      } else {
+        ctx.fillRect(x + 1, y + 1, step - 2, 3);
+        ctx.fillRect(x + 1, y + step - 4, step - 2, 3);
+      }
+
+      ctx.strokeStyle = seam;
       ctx.strokeRect(x, y, step, step);
     }
   }
   return c;
 }
 
-function createCorrugatedTexture(base: string, dark: string): HTMLCanvasElement {
-  const [c, ctx] = makeCanvas(128, 128);
+function createCorrugatedTexture(base: string, dark: string, seed: number): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
+  const [c, ctx] = makeCanvas(256, 256);
   ctx.fillStyle = base;
-  ctx.fillRect(0, 0, 128, 128);
-  for (let x = 0; x < 128; x += 8) {
+  ctx.fillRect(0, 0, 256, 256);
+  for (let x = 0; x < 256; x += 16) {
     ctx.fillStyle = dark;
-    ctx.fillRect(x, 0, 3, 128);
+    ctx.fillRect(x, 0, 6, 256);
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(x + 4, 0, 2, 128);
+    ctx.fillRect(x + 8, 0, 4, 256);
+    // Subtle seeded weathering streaks along roof ribs
+    if (rand() > 0.35) {
+      ctx.fillStyle = `rgba(0,0,0,${(0.03 + rand() * 0.04).toFixed(3)})`;
+      ctx.fillRect(x + 2, rand() * 140, 3, 40 + rand() * 90);
+    }
   }
+  // Faint horizontal roof sheet lap seam
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(0, 126, 256, 3);
   return c;
 }
 
-function createGrassTexture(): HTMLCanvasElement {
+function createGrassTexture(seed: number): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
+  const { base, shades } = WORLD_ATLAS_COLORS.grass;
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#628a49';
+  ctx.fillStyle = base;
   ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 480; i++) {
-    const x = (i * 53) % 256;
-    const y = (i * 97) % 256;
-    ctx.fillStyle = i % 3 === 0 ? '#557b3e' : i % 3 === 1 ? '#6f9653' : '#7ea15b';
-    ctx.fillRect(x, y, 4 + (i % 5), 4 + (i % 4));
+    const x = rand() * 256;
+    const y = rand() * 256;
+    ctx.fillStyle = shades[Math.floor(rand() * shades.length)];
+    ctx.fillRect(x, y, 4 + rand() * 5, 4 + rand() * 4);
   }
   return c;
 }
 
-function createRoadTexture(): HTMLCanvasElement {
+function createRoadTexture(seed: number): HTMLCanvasElement {
+  const rand = createAtlasPrng(seed);
+  const { base, stripe } = WORLD_ATLAS_COLORS.asphalt;
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#4e5256';
+  ctx.fillStyle = base;
   ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 400; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.07)';
-    ctx.fillRect((i * 71) % 256, (i * 43) % 256, 3, 3);
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.07)';
+    ctx.fillRect(rand() * 256, rand() * 256, 3, 3);
   }
   // Subtle worn dashed line
-  ctx.fillStyle = 'rgba(235, 224, 192, 0.55)';
+  ctx.fillStyle = stripe;
   ctx.fillRect(122, 18, 12, 86);
   ctx.fillRect(122, 146, 12, 86);
   return c;
@@ -194,24 +289,25 @@ export function createSignTexture(title: string, subtitle: string, bg: string, f
 }
 
 function createTileTexture(): HTMLCanvasElement {
+  const { base, light, dark, seam } = WORLD_ATLAS_COLORS.tileFloor;
   const [c, ctx] = makeCanvas(128, 128);
-  ctx.fillStyle = '#ebe4d6';
+  ctx.fillStyle = base;
   ctx.fillRect(0, 0, 128, 128);
   const s = 32;
   for (let y = 0; y < 128; y += s) {
     for (let x = 0; x < 128; x += s) {
-      ctx.fillStyle = ((x + y) / s) % 2 === 0 ? '#f2ece1' : '#e4dccb';
+      ctx.fillStyle = ((x + y) / s) % 2 === 0 ? light : dark;
       ctx.fillRect(x + 1, y + 1, s - 2, s - 2);
-      ctx.strokeStyle = 'rgba(110,95,78,0.22)';
+      ctx.strokeStyle = seam;
       ctx.strokeRect(x, y, s, s);
     }
   }
   return c;
 }
 
-const ATLAS_SIZE = 1024;
-const ATLAS_GRID = 4;
-const ATLAS_PADDING = 16;
+const ATLAS_SIZE = WORLD_ATLAS_SIZE;
+const ATLAS_GRID = WORLD_ATLAS_GRID;
+const ATLAS_PADDING = WORLD_ATLAS_PADDING;
 
 function drawPaddedAtlasTile(
   ctx: CanvasRenderingContext2D,
@@ -589,108 +685,81 @@ varying vec2 vAtlasUv;`
   return mat;
 }
 
-export function createMaterialPalette(maxAniso: number): MaterialPalette {
-  const textures: THREE.Texture[] = [];
-  const materials: THREE.Material[] = [];
+interface CachedAtlasCanvasBundle {
+  canvas: HTMLCanvasElement;
+  tileSpan: number;
+  rects: Record<keyof typeof WORLD_ATLAS_TILE_INDICES, AtlasTileRect>;
+  decalTiles: Record<DecalKind, AtlasTileInfo>;
+}
 
-  const regTex = (canvas: HTMLCanvasElement, rx: number, ry: number) => {
-    const t = finalizeTexture(canvas, rx, ry, maxAniso);
-    textures.push(t);
-    return t;
-  };
-  const regMat = <T extends THREE.Material>(m: T): T => {
-    materials.push(m);
-    return m;
-  };
+let cachedAtlasBundle: CachedAtlasCanvasBundle | null = null;
+let atlasBuildCount = 0;
 
-  const teakDarkCanvas = createWoodTexture('#5e3d24', '#3b2413', '#432814', 6);
-  const teakMidCanvas = createWoodTexture('#8a5c36', '#5e3b1f', '#6b4425', 6);
-  const teakLightCanvas = createWoodTexture('#b88b5a', '#8c6438', '#996f40', 8);
-  const bambooCanvas = createBambooTexture();
-  const zincCanvas = createCorrugatedTexture('#859298', '#66737a');
-  const terraCanvas = createCorrugatedTexture('#a84d32', '#7d341f');
-  const grassCanvas = createGrassTexture();
-  const roadCanvas = createRoadTexture();
-  const tileCanvas = createTileTexture();
+export function getWorldAtlasBuildCount(): number {
+  return atlasBuildCount;
+}
 
-  const teakDarkTex = regTex(teakDarkCanvas, 2, 2);
-  const teakMidTex = regTex(teakMidCanvas, 2, 2);
-  const teakLightTex = regTex(teakLightCanvas, 2, 2);
-  const bambooTex = regTex(bambooCanvas, 3, 2);
-  const zincTex = regTex(zincCanvas, 3, 2);
-  const terraTex = regTex(terraCanvas, 3, 2);
-  const grassTex = regTex(grassCanvas, 18, 18);
-  const roadTex = regTex(roadCanvas, 1, 14);
-  const tileTex = regTex(tileCanvas, 6, 4);
+/** Generate and pack all procedural textures into one fixed-seed canvas atlas ONCE per session. */
+function getOrBuildPackedAtlasCanvas(): CachedAtlasCanvasBundle {
+  if (cachedAtlasBundle) return cachedAtlasBundle;
 
-  const teakDark = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakDarkTex, roughness: 0.85, metalness: 0.02 }));
-  const teakMid = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakMidTex, roughness: 0.8, metalness: 0.02 }));
-  const teakLight = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: teakLightTex, roughness: 0.78, metalness: 0.02 }));
-  const bamboo = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: bambooTex, roughness: 0.88, metalness: 0 }));
-  const zincRoof = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: zincTex, roughness: 0.45, metalness: 0.42 }));
-  const terracottaRoof = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: terraTex, roughness: 0.76, metalness: 0.05 }));
-  const grass = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: grassTex, roughness: 0.95, metalness: 0 }));
-  const asphalt = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: roadTex, roughness: 0.88, metalness: 0.04 }));
-  const tileFloor = regMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: tileTex, roughness: 0.55, metalness: 0.04 }));
-
-  // Pack all 9 static world/interior textures into one 1024x1024 4x4 padded atlas
   const [atlasCanvas, atlasCtx] = makeCanvas(ATLAS_SIZE, ATLAS_SIZE);
-  const atlasTiles = new Map<THREE.Material, AtlasTileInfo>();
-  const atlasEntries: Array<[THREE.MeshStandardMaterial, HTMLCanvasElement, number, number]> = [
-    [teakDark, teakDarkCanvas, 2, 2],
-    [teakMid, teakMidCanvas, 2, 2],
-    [teakLight, teakLightCanvas, 2, 2],
-    [bamboo, bambooCanvas, 3, 2],
-    [zincRoof, zincCanvas, 3, 2],
-    [terracottaRoof, terraCanvas, 3, 2],
-    [grass, grassCanvas, 18, 18],
-    [asphalt, roadCanvas, 1, 14],
-    [tileFloor, tileCanvas, 6, 4],
-  ];
+  const rects = {} as Record<keyof typeof WORLD_ATLAS_TILE_INDICES, AtlasTileRect>;
 
-  let tileSpan = (ATLAS_SIZE / ATLAS_GRID - ATLAS_PADDING * 2) / ATLAS_SIZE;
-  atlasEntries.forEach(([mat, canvas, rx, ry], index) => {
-    const rect = computeAtlasTileRect(index, ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
+  const tileCanvases: Record<keyof typeof WORLD_ATLAS_TILE_INDICES, HTMLCanvasElement> = {
+    teakDark: createWoodTexture(
+      WORLD_ATLAS_COLORS.teakDark.base,
+      WORLD_ATLAS_COLORS.teakDark.line,
+      WORLD_ATLAS_COLORS.teakDark.knot,
+      WORLD_ATLAS_COLORS.teakDark.planks,
+      deriveTileSeed(WORLD_ATLAS_SEED, 1)
+    ),
+    teakMid: createWoodTexture(
+      WORLD_ATLAS_COLORS.teakMid.base,
+      WORLD_ATLAS_COLORS.teakMid.line,
+      WORLD_ATLAS_COLORS.teakMid.knot,
+      WORLD_ATLAS_COLORS.teakMid.planks,
+      deriveTileSeed(WORLD_ATLAS_SEED, 2)
+    ),
+    teakLight: createWoodTexture(
+      WORLD_ATLAS_COLORS.teakLight.base,
+      WORLD_ATLAS_COLORS.teakLight.line,
+      WORLD_ATLAS_COLORS.teakLight.knot,
+      WORLD_ATLAS_COLORS.teakLight.planks,
+      deriveTileSeed(WORLD_ATLAS_SEED, 3)
+    ),
+    bamboo: createBambooTexture(deriveTileSeed(WORLD_ATLAS_SEED, 4)),
+    zincRoof: createCorrugatedTexture(
+      WORLD_ATLAS_COLORS.zincRoof.base,
+      WORLD_ATLAS_COLORS.zincRoof.dark,
+      deriveTileSeed(WORLD_ATLAS_SEED, 5)
+    ),
+    terracottaRoof: createCorrugatedTexture(
+      WORLD_ATLAS_COLORS.terracottaRoof.base,
+      WORLD_ATLAS_COLORS.terracottaRoof.dark,
+      deriveTileSeed(WORLD_ATLAS_SEED, 6)
+    ),
+    grass: createGrassTexture(deriveTileSeed(WORLD_ATLAS_SEED, 7)),
+    asphalt: createRoadTexture(deriveTileSeed(WORLD_ATLAS_SEED, 8)),
+    tileFloor: createTileTexture(),
+    solidWhite: (() => {
+      const [wc, wctx] = makeCanvas(64, 64);
+      wctx.fillStyle = '#ffffff';
+      wctx.fillRect(0, 0, 64, 64);
+      return wc;
+    })(),
+    brick: createBrickTexture(deriveTileSeed(WORLD_ATLAS_SEED, 11)),
+  };
+
+  let tileSpan = (Math.floor(ATLAS_SIZE / ATLAS_GRID) - ATLAS_PADDING * 2) / ATLAS_SIZE;
+  (Object.keys(WORLD_ATLAS_TILE_INDICES) as Array<keyof typeof WORLD_ATLAS_TILE_INDICES>).forEach((key) => {
+    const rect = getWorldAtlasTileRect(key);
     tileSpan = rect.span;
-    drawPaddedAtlasTile(atlasCtx, canvas, rect);
-    atlasTiles.set(mat, {
-      u0: rect.u0,
-      v0: rect.v0,
-      rx,
-      ry,
-      roughness: mat.roughness,
-      metalness: mat.metalness,
-    });
+    drawPaddedAtlasTile(atlasCtx, tileCanvases[key], rect);
+    rects[key] = rect;
   });
 
-  // Solid white tile lets flat-colored PBR materials share the same atlas batch as textured ones
-  const [whiteCanvas, whiteCtx] = makeCanvas(64, 64);
-  whiteCtx.fillStyle = '#ffffff';
-  whiteCtx.fillRect(0, 0, 64, 64);
-  const solidRect = computeAtlasTileRect(atlasEntries.length, ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
-  tileSpan = solidRect.span;
-  drawPaddedAtlasTile(atlasCtx, whiteCanvas, solidRect);
-  const atlasSolidTile: AtlasTileInfo = {
-    u0: solidRect.u0,
-    v0: solidRect.v0,
-    rx: 1,
-    ry: 1,
-    roughness: 1,
-    metalness: 0,
-  };
-
-  const atlasTex = new THREE.CanvasTexture(atlasCanvas);
-  atlasTex.colorSpace = THREE.SRGBColorSpace;
-  atlasTex.wrapS = THREE.ClampToEdgeWrapping;
-  atlasTex.wrapT = THREE.ClampToEdgeWrapping;
-  atlasTex.generateMipmaps = true;
-  atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
-  atlasTex.magFilter = THREE.LinearFilter;
-  atlasTex.anisotropy = Math.min(8, maxAniso);
-  atlasTex.needsUpdate = true;
-  textures.push(atlasTex);
-
-  // Six decal motifs in free atlas cells 10..15 of the SAME world atlas texture (zero extra texture memory)
+  // Pack the six decal motifs into reserved cells 10..15 of the SAME atlas canvas
   const decalTiles = {} as Record<DecalKind, AtlasTileInfo>;
   for (const kind of DECAL_KINDS) {
     const rect = computeAtlasTileRect(DECAL_TILE_INDICES[kind], ATLAS_GRID, ATLAS_SIZE, ATLAS_PADDING);
@@ -705,6 +774,157 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     };
   }
 
+  atlasBuildCount += 1;
+  cachedAtlasBundle = { canvas: atlasCanvas, tileSpan, rects, decalTiles };
+  return cachedAtlasBundle;
+}
+
+/**
+ * Shared-shader single-tile material reading straight from the ONE packed atlas texture
+ * (no extra GPU CanvasTexture uploads, zero cross-tile mip bleeding on moving unbaked meshes).
+ */
+function createSingleTileAtlasMaterial(
+  atlasTex: THREE.CanvasTexture,
+  rect: AtlasTileRect,
+  tileSpan: number,
+  rx: number,
+  ry: number,
+  roughness: number,
+  metalness: number
+): THREE.MeshStandardMaterial {
+  const spanLit = tileSpan.toFixed(8);
+  const maxGradLit = ((ATLAS_PADDING - 1) / ATLAS_SIZE).toFixed(8);
+  const uTileOrigin = { value: new THREE.Vector2(rect.u0, rect.v0) };
+  const uTileRepeat = { value: new THREE.Vector2(rx, ry) };
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: atlasTex,
+    roughness,
+    metalness,
+  });
+
+  mat.customProgramCacheKey = () => 'river-market-atlas-tile-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTileOrigin = uTileOrigin;
+    shader.uniforms.uTileRepeat = uTileRepeat;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec2 uTileOrigin;
+uniform vec2 uTileRepeat;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec2 atlasTiled = vMapUv * uTileRepeat;
+  vec2 atlasLocalUv = uTileOrigin + fract(atlasTiled) * ${spanLit};
+  vec2 atlasDx = dFdx(atlasTiled) * ${spanLit};
+  vec2 atlasDy = dFdy(atlasTiled) * ${spanLit};
+  float maxAtlasGrad = ${maxGradLit};
+  float dxLen = length(atlasDx);
+  float dyLen = length(atlasDy);
+  if (dxLen > maxAtlasGrad) atlasDx *= maxAtlasGrad / dxLen;
+  if (dyLen > maxAtlasGrad) atlasDy *= maxAtlasGrad / dyLen;
+  diffuseColor *= textureGrad(map, atlasLocalUv, atlasDx, atlasDy);
+#endif`
+      );
+  };
+  return mat;
+}
+
+export function createMaterialPalette(maxAniso: number): MaterialPalette {
+  const textures: THREE.Texture[] = [];
+  const materials: THREE.Material[] = [];
+
+  const regMat = <T extends THREE.Material>(m: T): T => {
+    materials.push(m);
+    return m;
+  };
+
+  // Generated ONCE on canvas using fixed seed, uploaded as ONE single GPU texture
+  const bundle = getOrBuildPackedAtlasCanvas();
+  const { canvas: atlasCanvas, tileSpan, rects, decalTiles } = bundle;
+
+  const atlasTex = new THREE.CanvasTexture(atlasCanvas);
+  atlasTex.colorSpace = THREE.SRGBColorSpace;
+  atlasTex.wrapS = THREE.ClampToEdgeWrapping;
+  atlasTex.wrapT = THREE.ClampToEdgeWrapping;
+  atlasTex.generateMipmaps = true;
+  atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+  atlasTex.magFilter = THREE.LinearFilter;
+  atlasTex.anisotropy = Math.min(8, maxAniso);
+  atlasTex.needsUpdate = true;
+  textures.push(atlasTex);
+
+  const makeTileMat = (
+    key: keyof typeof WORLD_ATLAS_TILE_INDICES,
+    rx: number,
+    ry: number,
+    roughness: number,
+    metalness: number
+  ) => regMat(createSingleTileAtlasMaterial(atlasTex, rects[key], tileSpan, rx, ry, roughness, metalness));
+
+  const teakDark = makeTileMat('teakDark', 2, 2, 0.85, 0.02);
+  const teakMid = makeTileMat('teakMid', 2, 2, 0.8, 0.02);
+  const teakLight = makeTileMat('teakLight', 2, 2, 0.78, 0.02);
+  const bamboo = makeTileMat('bamboo', 3, 2, 0.88, 0);
+  const zincRoof = makeTileMat('zincRoof', 3, 2, 0.45, 0.42);
+  const terracottaRoof = makeTileMat('terracottaRoof', 3, 2, 0.76, 0.05);
+  const grass = makeTileMat('grass', 18, 18, 0.95, 0);
+  const asphalt = makeTileMat('asphalt', 1, 14, 0.88, 0.04);
+  const tileFloor = makeTileMat('tileFloor', 6, 4, 0.55, 0.04);
+
+  // Plaster walls preserve their exact existing colors while sampling the subtle neutral brick tile
+  const plasterWarm = regMat(new THREE.MeshStandardMaterial({ color: 0xeadfce, roughness: 0.9, metalness: 0 }));
+  const plasterSage = regMat(new THREE.MeshStandardMaterial({ color: 0xc6d3be, roughness: 0.9, metalness: 0 }));
+  const plasterTerracotta = regMat(new THREE.MeshStandardMaterial({ color: 0xdcb49a, roughness: 0.9, metalness: 0 }));
+  const plasterBlue = regMat(new THREE.MeshStandardMaterial({ color: 0xb7ccd6, roughness: 0.9, metalness: 0 }));
+
+  const atlasTiles = new Map<THREE.Material, AtlasTileInfo>();
+  const registerTile = (
+    mat: THREE.MeshStandardMaterial,
+    key: keyof typeof WORLD_ATLAS_TILE_INDICES,
+    rx: number,
+    ry: number
+  ) => {
+    const r = rects[key];
+    atlasTiles.set(mat, {
+      u0: r.u0,
+      v0: r.v0,
+      rx,
+      ry,
+      roughness: mat.roughness,
+      metalness: mat.metalness,
+    });
+  };
+
+  registerTile(teakDark, 'teakDark', 2, 2);
+  registerTile(teakMid, 'teakMid', 2, 2);
+  registerTile(teakLight, 'teakLight', 2, 2);
+  registerTile(bamboo, 'bamboo', 3, 2);
+  registerTile(zincRoof, 'zincRoof', 3, 2);
+  registerTile(terracottaRoof, 'terracottaRoof', 3, 2);
+  registerTile(grass, 'grass', 18, 18);
+  registerTile(asphalt, 'asphalt', 1, 14);
+  registerTile(tileFloor, 'tileFloor', 6, 4);
+  // Subtle brick masonry multiplied by each plaster wall's exact existing color
+  registerTile(plasterWarm, 'brick', 2, 2);
+  registerTile(plasterSage, 'brick', 2, 2);
+  registerTile(plasterTerracotta, 'brick', 2, 2);
+  registerTile(plasterBlue, 'brick', 2, 2);
+
+  const solidRect = rects.solidWhite;
+  const atlasSolidTile: AtlasTileInfo = {
+    u0: solidRect.u0,
+    v0: solidRect.v0,
+    rx: 1,
+    ry: 1,
+    roughness: 1,
+    metalness: 0,
+  };
+
   const atlasMaterial = regMat(createProceduralAtlasMaterial(atlasTex, tileSpan));
   const decalMaterial = regMat(createProceduralAtlasMaterial(atlasTex, tileSpan, true));
 
@@ -713,7 +933,7 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     teakMid,
     teakLight,
     bamboo,
-    plasterWarm: regMat(new THREE.MeshStandardMaterial({ color: 0xeadfce, roughness: 0.9, metalness: 0 })),
+    plasterWarm,
     zincRoof,
     terracottaRoof,
     grass,
@@ -738,9 +958,9 @@ export function createMaterialPalette(maxAniso: number): MaterialPalette {
     shelfMetal: regMat(new THREE.MeshStandardMaterial({ color: 0xd8dfd8, roughness: 0.42, metalness: 0.25 })),
     chillerGlass: regMat(new THREE.MeshStandardMaterial({ color: 0x99d6e0, roughness: 0.14, metalness: 0.2, transparent: true, opacity: 0.55 })),
     windowWarm: regMat(new THREE.MeshBasicMaterial({ color: 0xf4dca4 })),
-    plasterSage: regMat(new THREE.MeshStandardMaterial({ color: 0xc6d3be, roughness: 0.9, metalness: 0 })),
-    plasterTerracotta: regMat(new THREE.MeshStandardMaterial({ color: 0xdcb49a, roughness: 0.9, metalness: 0 })),
-    plasterBlue: regMat(new THREE.MeshStandardMaterial({ color: 0xb7ccd6, roughness: 0.9, metalness: 0 })),
+    plasterSage,
+    plasterTerracotta,
+    plasterBlue,
     atlasMaterial,
     atlasTiles,
     atlasSolidTile,
