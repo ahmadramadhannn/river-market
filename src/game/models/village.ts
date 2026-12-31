@@ -3,6 +3,11 @@ import type { WorldCollider } from '../../../shared/collision';
 import type { InstancedBoxSpec } from '../baking';
 import { buildMergedStaticGroup, createBox, type StaticPartSpec } from '../geometryMerge';
 import { buildCustomerBoatLod } from './customerBoat';
+import {
+  buildInteriorWindowsMesh,
+  computeInteriorWindowMatrix,
+  type InteriorWindowSpec,
+} from '../interiorMapping';
 import { createSignTexture, type MaterialPalette } from '../textures';
 import {
   HOUSE_DESIGN_DIMS,
@@ -35,6 +40,7 @@ export interface VillageBuild {
   colliders: WorldCollider[];
   villageStopColliders: WorldCollider[];
   villagerSpots: VillagerRouteSpot[];
+  setNightGlow: (glow: number) => void;
   dispose: () => void;
 }
 
@@ -42,6 +48,7 @@ const GROUND_Y = VILLAGE_WALK_BOUNDS.y;
 
 function addStiltHouse(
   parts: StaticPartSpec[],
+  interiorWindows: InteriorWindowSpec[],
   postBoxes: InstancedBoxSpec[],
   prefix: string,
   cx: number,
@@ -93,10 +100,24 @@ function addStiltHouse(
   });
   for (const wx of [w * 0.22, -w * 0.36]) {
     parts.push({
-      name: `${prefix}_win_${wx}`,
-      geometry: createBox(0.85, 0.72, 0.08),
-      material: mat.windowWarm,
-      position: [cx + wx, deckY + 1.38, cz + dir * (d * 0.5 + 0.02)],
+      name: `${prefix}_win_frame_${wx}`,
+      geometry: createBox(0.98, 0.86, 0.05),
+      material: mat.teakDark,
+      position: [cx + wx, deckY + 1.38, cz + dir * (d * 0.5 + 0.008)],
+    });
+    interiorWindows.push({
+      id: `${prefix}_win_${wx}`,
+      matrix: computeInteriorWindowMatrix(
+        null,
+        cx + wx,
+        deckY + 1.38,
+        cz + dir * (d * 0.5 + 0.042),
+        dir === 1 ? 0 : Math.PI,
+        0.84,
+        0.72
+      ),
+      width: 0.84,
+      height: 0.72,
     });
   }
   parts.push({
@@ -287,26 +308,32 @@ function pushLocalPost(
   postBoxes.push({ x: wx, y: wy, z: wz, w, h, d });
 }
 
-function addHouseGlowWindow(
-  glowParts: StaticPartSpec[],
-  prefix: string,
+function addMappedWindow(
+  interiorWindows: InteriorWindowSpec[],
+  id: string,
   base: THREE.Matrix4,
-  mat: MaterialPalette,
   lx: number,
   ly: number,
   lz: number,
-  w: number,
-  h: number,
-  d: number
+  yaw: number,
+  width: number,
+  height: number,
+  styleIndex?: number
 ): void {
-  pushLocalBox(glowParts, prefix, w, h, d, mat.windowWarm, base, lx, ly, lz);
+  interiorWindows.push({
+    id,
+    matrix: computeInteriorWindowMatrix(base, lx, ly, lz, yaw, width, height),
+    width,
+    height,
+    styleIndex,
+  });
 }
 
 /** Builds one of the three kampung house designs (local +Z = front porch side). */
 function addKampungHouse(
   h: VillageHousePlacement,
   parts: StaticPartSpec[],
-  glowParts: StaticPartSpec[],
+  interiorWindows: InteriorWindowSpec[],
   postBoxes: InstancedBoxSpec[],
   mat: MaterialPalette,
   wallMat: THREE.Material,
@@ -359,12 +386,12 @@ function addKampungHouse(
   const frontZ = d * 0.5;
   pushLocalBox(parts, `${prefix}_door_frame`, 1.05, 1.9, 0.09, mat.teakDark, base, -w * 0.16, stiltH + 0.95, frontZ + 0.02);
   pushLocalBox(parts, `${prefix}_door_panel`, 0.84, 1.78, 0.1, mat.teakMid, base, -w * 0.16, stiltH + 0.91, frontZ + 0.03);
-  addHouseGlowWindow(glowParts, `${prefix}_win_glow_f1`, base, mat, w * 0.25, stiltH + 1.38, frontZ + 0.02, 0.84, 0.72, 0.06);
   pushLocalBox(parts, `${prefix}_win_frame_f1`, 0.98, 0.86, 0.05, mat.teakDark, base, w * 0.25, stiltH + 1.38, frontZ + 0.005);
+  addMappedWindow(interiorWindows, `${prefix}_win_f1`, base, w * 0.25, stiltH + 1.38, frontZ + 0.042, 0, 0.84, 0.72);
   // Side windows (±X faces)
   for (const side of [-1, 1]) {
     pushLocalBox(parts, `${prefix}_win_frame_s${side}`, 0.05, 0.82, 0.98, mat.teakDark, base, side * (w * 0.5 + 0.01), stiltH + 1.4, 0);
-    addHouseGlowWindow(glowParts, `${prefix}_win_glow_s${side}`, base, mat, side * (w * 0.5 + 0.025), stiltH + 1.4, 0, 0.06, 0.68, 0.84);
+    addMappedWindow(interiorWindows, `${prefix}_win_s${side}`, base, side * (w * 0.5 + 0.047), stiltH + 1.4, 0, side * Math.PI * 0.5, 0.84, 0.68);
   }
 
   if (h.design === 0) {
@@ -439,7 +466,7 @@ function addKampungHouse(
       pushLocalBox(parts, `${prefix}_wing_plinth`, wing.w + 0.08, stiltH + 0.04, wing.d + 0.08, mat.concrete, base, wing.offsetX, stiltH * 0.5 - 0.01, wing.offsetZ);
       pushLocalBox(parts, `${prefix}_wing_roof`, wing.w + 0.5, 0.12, wing.d + 0.55, roofMat, base, wing.offsetX + 0.05, stiltH + wing.h + 0.14, wing.offsetZ, { rz: -0.3 });
       pushLocalBox(parts, `${prefix}_wing_win_frame`, 0.05, 0.72, 0.8, mat.teakDark, base, wing.offsetX + wing.w * 0.5 + 0.01, stiltH + 1.3, wing.offsetZ);
-      addHouseGlowWindow(glowParts, `${prefix}_wing_win_glow`, base, mat, wing.offsetX + wing.w * 0.5 + 0.03, stiltH + 1.3, wing.offsetZ, 0.06, 0.6, 0.68);
+      addMappedWindow(interiorWindows, `${prefix}_wing_win`, base, wing.offsetX + wing.w * 0.5 + 0.05, stiltH + 1.3, wing.offsetZ, Math.PI * 0.5, 0.68, 0.6);
     }
   } else {
     // Design 2: two-tier joglo-inspired roof (wide lower veranda tier + steep upper tier + finials)
@@ -536,8 +563,10 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
     }
     return arr;
   };
-  // Single shared unlit glow batch for all new kampung windows & street-lamp bulbs
+  // Single shared unlit glow batch for street-lamp bulbs
   const kampungGlowParts = getZone('village_kampung_glow');
+  // All village & near-bank house windows rendered in ONE parallax interior-mapping InstancedMesh
+  const interiorWindows: InteriorWindowSpec[] = [];
 
   // ── 1. NEAR BANK VILLAGE HOUSES (West & East of player's lot) ──
   const nearHouses: Array<{
@@ -559,6 +588,7 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
   nearHouses.forEach((h, i) => {
     addStiltHouse(
       getZone(`village_near_house_${i}_static`),
+      interiorWindows,
       postBoxes,
       `near_house_${i}`,
       h.x,
@@ -799,7 +829,7 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
           ? getFlatMat(h.roofColor, 0.55)
           : mat.zincRoof;
     const awningMat = getFlatMat(h.awningColor, 0.85);
-    addKampungHouse(h, getZone(zoneName), kampungGlowParts, postBoxes, mat, wallMat, roofMat, awningMat);
+    addKampungHouse(h, getZone(zoneName), interiorWindows, postBoxes, mat, wallMat, roofMat, awningMat);
 
     getHouseFootprintAabbs(h).forEach((box, bi) => {
       villageStopColliders.push({
@@ -857,7 +887,7 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
   pushLocalBox(surauParts, 'surau_door_panel', 1.02, 1.92, 0.14, mat.teakMid, srBase, 0, 0.2 + 0.96, 1.52);
   for (const sx of [-1.05, 1.05]) {
     pushLocalBox(surauParts, `surau_win_frame_${sx}`, 0.74, 0.96, 0.08, surauGreen, srBase, sx, 0.2 + 1.35, 1.51);
-    addHouseGlowWindow(kampungGlowParts, `surau_win_glow_${sx}`, srBase, mat, sx, 0.2 + 1.35, 1.54, 0.58, 0.8, 0.06);
+    addMappedWindow(interiorWindows, `surau_win_${sx}`, srBase, sx, 0.2 + 1.35, 1.56, 0, 0.58, 0.8, 3);
   }
   // Tiered pyramid roofs (square 4-sided cones rotated 45 deg)
   const addPyramid = (name: string, radius: number, height: number, ly: number, material: THREE.Material) => {
@@ -1063,6 +1093,10 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
     if (!detailSet.has(zoneName)) staticZoneNames.push(zoneName);
   }
 
+  // Single-draw-call parallax interior mapping across all village & near-bank windows
+  const mappedWindows = buildInteriorWindowsMesh(interiorWindows);
+  group.add(mappedWindows.mesh);
+
   // Painted "HALTE DESA SEBERANG" Village Stopping Point signboard
   const halteTex = createSignTexture(
     'HALTE DESA SEBERANG',
@@ -1125,7 +1159,9 @@ export function buildRiversideVillage(mat: MaterialPalette): VillageBuild {
     colliders,
     villageStopColliders,
     villagerSpots,
+    setNightGlow: mappedWindows.setNightGlow,
     dispose: () => {
+      mappedWindows.dispose();
       halteTex.dispose();
       halteMat.dispose();
       halteGeo.dispose();

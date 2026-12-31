@@ -307,6 +307,7 @@ export function buildRiverWorld(mat: MaterialPalette): WorldBuild {
   const setNightGlow = (glow: number, elapsed: number) => {
     const g = Math.max(0, Math.min(1, glow));
     shopBoat.setNightGlow(g, elapsed);
+    village.setNightGlow(g);
     dockLanternLight.intensity = g * 16.0;
     villageLanternLight.intensity = g * 14.5;
     mat.lanternGlow.color.lerpColors(_dayLanternCol, _nightLanternCol, g);
