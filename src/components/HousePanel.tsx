@@ -29,7 +29,7 @@ export function HousePanel({
       if (res.spoiledUnits > 0) {
         setLastMessage(`Rested. ${res.spoiledUnits} expired unit(s) spoiled and were logged.`);
       } else {
-        setLastMessage('Rested and ready for the next session.');
+        setLastMessage('Rested and ready.');
       }
     } finally {
       setBusy(false);
@@ -82,8 +82,8 @@ export function HousePanel({
             >
               <Sun className="w-5 h-5 text-market-600 shrink-0" />
               <div>
-                <div className="text-sm font-bold">Skip to Next Session</div>
-                <div className="text-xs text-teak-700">Morning 06:00 · Noon 11:00 · Evening 16:00</div>
+                <div className="text-sm font-bold">Skip Ahead</div>
+                <div className="text-xs text-teak-700">Jump to 06:00 · 11:00 · 16:00</div>
               </div>
             </button>
             <button

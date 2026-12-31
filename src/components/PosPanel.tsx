@@ -220,8 +220,8 @@ export function PosPanel({
                   : state.shopOpen
                   ? 'Open for business · Clock keeps running while serving'
                   : manualClosed
-                  ? 'Market closed manually · Shoppers inside can still check out · Press O to reopen'
-                  : 'Outside selling hours · Clock keeps running while serving'}
+                  ? 'Market closed by you · Shoppers inside can still check out · Press O to reopen'
+                  : 'Closed (Sunday rest day) · Clock keeps running while serving'}
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-rattan-100 rounded-lg">
@@ -345,7 +345,7 @@ export function PosPanel({
                         : 'Village visits run Mon–Sat: Morning Visit 06:30–08:00, Family Dinner Run 15:00–19:00. Villagers arrive during a visit.'
                       : state.shopOpen
                       ? 'Customers are arriving by boat and walking inside. You can also ring up a walk-up sale anytime.'
-                      : 'Shop is currently between selling sessions. Rest at home or sail to the Village Stop.'}
+                      : 'Market is closed for Sunday rest. Rest at home to start Monday morning.'}
                   </p>
                 ) : (
                   <div className="flex gap-2 overflow-x-auto pb-1 rm-scroll">

@@ -19,8 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DOCK_RECOMMENDED_CLOSE_MINUTE,
   formatClock,
-  getCurrentSession,
   getCurrentVillageRoute,
   getDayName,
   getMarketScheduleOpen,
@@ -107,10 +107,11 @@ export function HudOverlay({
     () => state.goals.filter((g) => g.completed && !g.claimed).length,
     [state.goals]
   );
-  const session = getCurrentSession(state.minuteOfDay);
   const scheduleOpen = getMarketScheduleOpen(state.boatStop, state.day, state.minuteOfDay);
   const manualClosed = scheduleOpen && !state.shopOpen;
   const villageRoute = getCurrentVillageRoute(state.day, state.minuteOfDay);
+  const isLateEvening = state.minuteOfDay >= 19 * 60;
+  const isPastRecommendedClose = state.minuteOfDay >= DOCK_RECOMMENDED_CLOSE_MINUTE;
   const visitPhase = getVillageVisitPhase(state.day, state.minuteOfDay);
   const visitActive = visitPhase === 'active';
   const visitClosing = visitPhase === 'closing';
@@ -291,16 +292,18 @@ export function HudOverlay({
                     ? `Open · ${villageRoute.label}`
                     : atVillage
                     ? 'Open · Village Trading'
-                    : session
-                    ? `Open · ${session.label} Session`
-                    : 'Open'
+                    : isLateEvening
+                    ? 'Open · Evening'
+                    : 'Open · Home Dock'
                   : manualClosed
-                  ? 'Closed (Manual)'
+                  ? atVillage
+                    ? 'Closed (Manual)'
+                    : 'Closed (By You)'
                   : atVillageClosing
                   ? 'Visit Closing · Finish Sales'
                   : sunday
                   ? 'Closed (Sunday)'
-                  : 'Between Sessions'}
+                  : 'Village Visit Closed'}
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -360,10 +363,10 @@ export function HudOverlay({
                   scheduleOpen
                     ? state.shopOpen
                       ? 'Close market now — shoppers inside can still finish & check out (shortcut: O)'
-                      : 'Reopen market now (shortcut: O)'
-                    : atVillage
-                    ? 'Village visits run Mon–Sat: Morning Visit 06:30–08:00, Family Dinner Run 15:00–19:00'
-                    : 'Market auto-opens Mon–Sat during selling sessions: 06:00–09:00, 11:00–14:00, 16:00–19:00'
+                      : 'Open market now (shortcut: O)'
+                    : sunday
+                    ? 'Sunday is a rest day — market reopens Monday morning'
+                    : 'Village visits run Mon–Sat: Morning Visit 06:30–08:00, Family Dinner Run 15:00–19:00'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   !scheduleOpen
@@ -383,14 +386,20 @@ export function HudOverlay({
                 {state.shopOpen
                   ? atVillage && villageRoute
                     ? `Village trading until ${formatClock(villageRoute.endMinute)}`
-                    : 'Accepting shoppers'
+                    : isPastRecommendedClose
+                    ? 'Late evening · close when ready'
+                    : isLateEvening
+                    ? 'Open until ~19:00–20:00 (your call)'
+                    : 'Accepting shoppers · close anytime'
                   : manualClosed
-                  ? 'No new arrivals · next session auto-opens'
+                  ? atVillage
+                    ? 'No new arrivals · press O to reopen'
+                    : 'Closed by you · press O to open anytime'
                   : atVillageClosing
                   ? 'Visit closed at 08:00 · finish current sales'
-                  : atVillage
-                  ? 'Visits: Morning 06:30–08:00 · Dinner 15:00–19:00'
-                  : 'Sessions 06–09 · 11–14 · 16–19'}
+                  : sunday
+                  ? 'Rest day · opens Monday 06:00'
+                  : 'Visits: Morning 06:30–08:00 · Dinner 15:00–19:00'}
               </span>
             </div>
           </div>

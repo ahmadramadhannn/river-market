@@ -752,7 +752,7 @@ export class CustomerManager {
     collisionGrid?: SpatialGrid,
     openDoorIds: ReadonlySet<string> = EMPTY_OPEN_DOORS
   ): void {
-    // At Home Dock, paddle-boat shoppers arrive during selling sessions.
+    // At Home Dock, paddle-boat shoppers arrive whenever the player keeps the market open (Mon–Sat).
     // At Halte Desa Seberang, boatless families & kids walk to the landing stage and queue on land
     // during the morning visit (06:30-08:00) and the afternoon family dinner run (15:00-19:00).
     const villageRoute = getCurrentVillageRoute(day, minuteOfDay);

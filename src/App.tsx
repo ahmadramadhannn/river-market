@@ -504,7 +504,7 @@ function RiverMarketShell() {
       showNotice(
         boatStop === 'village'
           ? 'Village Stop is closed right now — morning visit 06:30–08:00, afternoon family run 15:00–19:00 (Mon–Sat).'
-          : 'Outside selling sessions — market auto-opens Mon–Sat at 06:00, 11:00 and 16:00.'
+          : 'Closed on Sunday (rest day). Opens Monday morning.'
       );
       return;
     }

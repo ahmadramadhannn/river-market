@@ -41,37 +41,40 @@ export function getCurrentSession(minuteOfDay: number): SessionWindow | null {
   return null;
 }
 
-export function isShopOpen(day: number, minuteOfDay: number): boolean {
-  if (isSunday(day)) return false;
-  return getCurrentSession(minuteOfDay) !== null;
+export const DOCK_RECOMMENDED_CLOSE_MINUTE = 20 * 60; // 20:00 soft evening cue (player chooses when to close)
+
+export function isShopOpen(day: number, _minuteOfDay: number): boolean {
+  return !isSunday(day);
 }
 
 /**
- * Schedule-driven market openness before manual override: Home Dock follows the three daily
- * selling sessions; Village Stop is open only during a scheduled village route window.
+ * Schedule-driven market openness before manual override:
+ * - Home Dock is open Mon–Sat whenever the player chooses (no forced session lockouts).
+ * - Village Stop opens during scheduled village visit windows for boatless families.
  */
 export function getMarketScheduleOpen(boatStop: BoatStop, day: number, minuteOfDay: number): boolean {
   if (isSunday(day)) return false;
   if (boatStop === 'village') return getCurrentVillageRoute(day, minuteOfDay) !== null;
-  return getCurrentSession(minuteOfDay) !== null;
+  return true;
 }
 
 /**
- * Identifies the current auto-open context (session at dock, route window at village).
- * Empty string when the schedule itself has the market closed.
+ * Identifies the manual-close context:
+ * - Home Dock: scoped to the day (`dock:<day>`) so closing stays closed until you reopen or start tomorrow.
+ * - Village Stop: scoped to the current visit window (`village:<day>:<routeId>`).
  */
 export function getMarketContextKey(boatStop: BoatStop, day: number, minuteOfDay: number): string {
   if (!getMarketScheduleOpen(boatStop, day, minuteOfDay)) return '';
-  const scope =
-    boatStop === 'village'
-      ? (getCurrentVillageRoute(day, minuteOfDay)?.id ?? 'window')
-      : (getCurrentSession(minuteOfDay)?.id ?? 'session');
-  return `${boatStop}:${Math.max(1, Math.floor(day))}:${scope}`;
+  const safeDay = Math.max(1, Math.floor(day));
+  if (boatStop === 'village') {
+    const scope = getCurrentVillageRoute(day, minuteOfDay)?.id ?? 'window';
+    return `village:${safeDay}:${scope}`;
+  }
+  return `dock:${safeDay}`;
 }
 
 /**
- * Manual close applies only to the auto-open context it was set in, so closing early
- * auto-resets on the next session, next day, or after sailing to the other stop.
+ * Manual close applies to the context it was set in (the day at Home Dock, or the visit window at Village Stop).
  */
 export function isMarketManualClosed(
   boatStop: BoatStop,

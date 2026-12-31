@@ -217,7 +217,7 @@ test('boat upgrades, custom retail pricing/promos, and new-game reset persist pr
 });
 
 
-test('market open/close manual override persists and scopes to session context', () => {
+test('market open/close manual override persists for the day at Home Dock and resets on next day', () => {
   const db = new RiverMarketDB(':memory:');
   try {
     const initial = db.getState();
@@ -229,6 +229,7 @@ test('market open/close manual override persists and scopes to session context',
     assert.equal(s.shopOpen, true);
 
     const key = getMarketContextKey(s.boatStop, s.day, s.minuteOfDay);
+    assert.equal(key, 'dock:1');
     const closed = db.updateSettings({ shopCloseContext: key });
     assert.equal(closed.shopCloseContext, key);
     assert.equal(closed.shopOpen, false);
@@ -236,17 +237,26 @@ test('market open/close manual override persists and scopes to session context',
 
     assert.throws(() => db.updateSettings({ shopCloseContext: 'x'.repeat(60) }));
 
-    db.savePoseAndClock({ advanceMinutes: 180 });
-    const afterNoon = db.savePoseAndClock({ advanceMinutes: 120 });
-    assert.equal(afterNoon.minuteOfDay, 700);
-    assert.equal(afterNoon.shopOpen, true);
-    assert.equal(afterNoon.shopCloseContext, key);
+    // Stays closed across what used to be a session boundary until player reopens or starts next day
+    const midMorning = db.savePoseAndClock({ advanceMinutes: 180 });
+    assert.equal(midMorning.minuteOfDay, 580);
+    assert.equal(midMorning.shopOpen, false);
+    const later = db.savePoseAndClock({ advanceMinutes: 120 });
+    assert.equal(later.minuteOfDay, 700);
+    assert.equal(later.shopOpen, false);
+    assert.equal(later.shopCloseContext, key);
 
-    const closedNoon = db.updateSettings({
-      shopCloseContext: getMarketContextKey('dock', afterNoon.day, afterNoon.minuteOfDay),
-    });
-    assert.equal(closedNoon.shopOpen, false);
+    // Reopening manually makes it open immediately even at mid-morning/evening
     assert.equal(db.updateSettings({ shopCloseContext: '' }).shopOpen, true);
+
+    // Closing again stays closed for the rest of Day 1, then auto-opens on Day 2
+    const closedAgain = db.updateSettings({
+      shopCloseContext: getMarketContextKey('dock', later.day, later.minuteOfDay),
+    });
+    assert.equal(closedAgain.shopOpen, false);
+    const nextDay = db.rest('next_day').snapshot;
+    assert.equal(nextDay.day, 2);
+    assert.equal(nextDay.shopOpen, true);
 
     assert.equal(db.resetGame().shopCloseContext, '');
   } finally {
